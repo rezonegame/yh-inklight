@@ -11448,6 +11448,19 @@ function clamp(value, min, max) {
 // src/views/sidebarView.ts
 var import_obsidian12 = require("obsidian");
 
+// src/views/readingPanelSwitch.ts
+function renderReadingPanelSwitch(parent, current, openOther) {
+  const group = parent.createDiv({ cls: "yh-reading-switch", attr: { role: "group", "aria-label": "\u9605\u8BFB\u9762\u677F" } });
+  for (const [key, label] of [["annotations", "\u6279\u6CE8"], ["library", "\u8D44\u6599\u5E93"]]) {
+    const selected = current === key;
+    const button = group.createEl("button", {
+      text: label,
+      attr: { type: "button", "aria-pressed": String(selected), title: selected ? label : "\u6253\u5F00" + label }
+    });
+    if (!selected) button.addEventListener("click", openOther);
+  }
+}
+
 // src/utils/format.ts
 function formatTime(value) {
   return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -11819,7 +11832,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
   }
   renderHeader(container, file) {
     const header = container.createDiv({ cls: "yh-ov-head" });
-    header.createSpan({ cls: "yh-ov-title", text: "Inklight" });
+    renderReadingPanelSwitch(header, "annotations", () => void this.plugin.activateBookshelf());
     const actions = header.createDiv({ cls: "yh-ov-head-actions" });
     if (file && isReadingNoteSource(file)) {
       const fileMenu = actions.createEl("button", {
@@ -15622,7 +15635,7 @@ function createReadingLibraryItem(file, epubProgress, pdfProgress, pdfProgressTr
 // src/epub/EpubBookshelfView.ts
 var EPUB_BOOKSHELF_VIEW_TYPE = "inklight-epub-bookshelf";
 var ReadingLibraryView = class extends import_obsidian19.ItemView {
-  constructor(leaf, store, openBook, openPdf, getReadingProfile, isPdfProgressTrackingEnabled, coverCache, viewModeStorageKey) {
+  constructor(leaf, store, openBook, openPdf, getReadingProfile, isPdfProgressTrackingEnabled, coverCache, viewModeStorageKey, openAnnotations) {
     super(leaf);
     this.store = store;
     this.openBook = openBook;
@@ -15631,6 +15644,7 @@ var ReadingLibraryView = class extends import_obsidian19.ItemView {
     this.isPdfProgressTrackingEnabled = isPdfProgressTrackingEnabled;
     this.coverCache = coverCache;
     this.viewModeStorageKey = viewModeStorageKey;
+    this.openAnnotations = openAnnotations;
     this.renderTimer = null;
     this.generation = 0;
     this.entries = [];
@@ -15737,7 +15751,8 @@ var ReadingLibraryView = class extends import_obsidian19.ItemView {
     const container = this.contentEl;
     container.empty();
     container.addClass("yh-epub-bookshelf-view");
-    const heading = container.createEl("h4", { cls: "bookshelf-heading", text: "\u9605\u8BFB\u8D44\u6599\u5E93" });
+    const heading = container.createDiv({ cls: "bookshelf-heading" });
+    renderReadingPanelSwitch(heading, "library", this.openAnnotations);
     this.countEl = heading.createSpan({ cls: "bookshelf-count" });
     const controls = container.createDiv({ cls: "bookshelf-controls" });
     const search2 = controls.createEl("input", {
@@ -16468,7 +16483,8 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
         () => this.getEpubReadingProfile(),
         () => this.settings.pdfProgressTracking,
         this.bookCoverCache,
-        `${this.manifest.id}:library-view:v1:${encodeURIComponent(vaultKey)}`
+        `${this.manifest.id}:library-view:v1:${encodeURIComponent(vaultKey)}`,
+        () => void this.activateSidebar()
       )
     );
     this.registerEditorExtension([
@@ -16524,7 +16540,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
       openEpub: (file, anchor, id) => this.openEpubAtAnchor(file, anchor.cfiRange, id)
     });
     this.addSettingTab(new AnnotationSettingsTab(this));
-    this.registerRibbonIcon();
+    this.registerRibbonIcons();
     this.registerCommands();
     this.registerEvents();
     this.pdfLayer.register();
@@ -16671,11 +16687,14 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
       new import_obsidian23.Notice(`\u672A\u627E\u5230\u7B2C ${pageNumber} \u9875`);
     }
   }
-  registerRibbonIcon() {
+  registerRibbonIcons() {
     const icon = this.addRibbonIcon("highlighter", "\u6253\u5F00\u58A8\u5149\u6279\u6CE8", () => {
       void this.activateSidebar();
     });
     icon.addClass("yh-ribbon-icon");
+    this.addRibbonIcon("library", "\u6253\u5F00\u9605\u8BFB\u8D44\u6599\u5E93", () => {
+      void this.activateBookshelf();
+    }).addClass("yh-library-ribbon");
   }
   registerCommands() {
     this.addCommand({
@@ -17118,7 +17137,7 @@ ${lines.slice(0, 8).join("\n")}`);
       leaf = nextLeaf;
       await leaf.setViewState({ type: ANNOTATION_SIDEBAR_VIEW, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
     const view = leaf.view;
     if (view instanceof AnnotationSidebarView) {
       view.setSourceFile(sourceFile);
@@ -17135,11 +17154,7 @@ ${lines.slice(0, 8).join("\n")}`);
       leaf = nextLeaf;
       await leaf.setViewState({ type: EPUB_BOOKSHELF_VIEW_TYPE, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
-    const view = leaf.view;
-    if (view instanceof ReadingLibraryView) {
-      view.refresh();
-    }
+    await this.app.workspace.revealLeaf(leaf);
   }
   async openEpubBook(file) {
     const leaf = this.app.workspace.getLeaf("tab");

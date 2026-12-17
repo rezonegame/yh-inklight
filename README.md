@@ -4,7 +4,7 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.6** adds section-aware navigation, local previews and filtered Markdown exports. Use **Export annotations** with an active filter to save a new snapshot or export the entire scope.
+**0.24.7**: Open the reading library from the books icon in the left ribbon. Switch between annotations (批注) and the library (资料库) at the top of either panel.
 
 ## Features
 
@@ -59,6 +59,11 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.7
+
+- Added a dedicated library ribbon icon beside the existing annotation shortcut.
+- Switch between the two sidebar views without rebuilding the library. Existing commands remain available.
 
 ### 0.24.6
 

@@ -1,5 +1,6 @@
 /** Unified ebook/PDF library. Keep the view ID so saved Obsidian layouts survive. */
 import { ItemView, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { renderReadingPanelSwitch } from "../views/readingPanelSwitch";
 import { AnnotationStore } from "../storage/annotationStore";
 import { EpubReadingProfile, SUPPORTED_BOOK_EXTENSIONS } from "../storage/types";
 import {
@@ -39,6 +40,7 @@ export class ReadingLibraryView extends ItemView {
     private readonly isPdfProgressTrackingEnabled: () => boolean,
     private readonly coverCache: BookCoverCache,
     private readonly viewModeStorageKey: string,
+    private readonly openAnnotations: () => void,
   ) {
     super(leaf);
     this.observedStoreVersion = store.version;
@@ -131,7 +133,8 @@ export class ReadingLibraryView extends ItemView {
     const container = this.contentEl;
     container.empty();
     container.addClass("yh-epub-bookshelf-view");
-    const heading = container.createEl("h4", { cls: "bookshelf-heading", text: "阅读资料库" });
+    const heading = container.createDiv({ cls: "bookshelf-heading" });
+    renderReadingPanelSwitch(heading, "library", this.openAnnotations);
     this.countEl = heading.createSpan({ cls: "bookshelf-count" });
     const controls = container.createDiv({ cls: "bookshelf-controls" });
     const search = controls.createEl("input", {

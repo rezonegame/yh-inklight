@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
- * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，注册 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和 vault 事件
+ * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和 vault 事件
  * [POS]: 插件装配根，协调模块但不修改用户 Markdown 原文；撤销通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -167,6 +167,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         () => this.settings.pdfProgressTracking,
         this.bookCoverCache,
         `${this.manifest.id}:library-view:v1:${encodeURIComponent(vaultKey)}`,
+        () => void this.activateSidebar(),
       ),
     );
     this.registerEditorExtension([
@@ -224,7 +225,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     });
 
     this.addSettingTab(new AnnotationSettingsTab(this));
-    this.registerRibbonIcon();
+    this.registerRibbonIcons();
     this.registerCommands();
     this.registerEvents();
     this.pdfLayer.register();
@@ -392,11 +393,14 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     }
   }
 
-  private registerRibbonIcon(): void {
+  private registerRibbonIcons(): void {
     const icon = this.addRibbonIcon("highlighter", "打开墨光批注", () => {
       void this.activateSidebar();
     });
     icon.addClass("yh-ribbon-icon");
+    this.addRibbonIcon("library", "打开阅读资料库", () => {
+      void this.activateBookshelf();
+    }).addClass("yh-library-ribbon");
   }
 
   private registerCommands(): void {
@@ -895,7 +899,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       leaf = nextLeaf;
       await leaf.setViewState({ type: ANNOTATION_SIDEBAR_VIEW, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
     const view = leaf.view;
     if (view instanceof AnnotationSidebarView) {
       view.setSourceFile(sourceFile);
@@ -913,11 +917,8 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       leaf = nextLeaf;
       await leaf.setViewState({ type: EPUB_BOOKSHELF_VIEW_TYPE, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
-    const view = leaf.view;
-    if (view instanceof ReadingLibraryView) {
-      view.refresh();
-    }
+    // The library already tracks vault and store changes. Keep its loaded rows on return.
+    await this.app.workspace.revealLeaf(leaf);
   }
 
   async openEpubBook(file: TFile): Promise<void> {

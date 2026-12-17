@@ -1,12 +1,13 @@
 /**
  * [INPUT]: 依赖 Obsidian ItemView、AnnotationStore 数据与插件主类回调
  * [OUTPUT]: 对外提供 AnnotationSidebarView，将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示
- * [POS]: 右侧 Leaf 总览；来源保持、派生卡片缓存、分页与移动抽屉交互，过期异步查询不可回写
+ * [POS]: 右侧 Leaf 总览与资料库切换；来源保持、派生卡片缓存、分页与移动抽屉交互，过期异步查询不可回写
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 import { Component, ItemView, MarkdownRenderer, MarkdownView, Menu, Notice, Platform, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 
+import { renderReadingPanelSwitch } from "./readingPanelSwitch";
 import type OverlayAnnotationsPlugin from "../../main";
 import { isReadingNoteSource } from "../readingNotes/readingNoteBinding";
 import { formatTime } from "../utils/format";
@@ -477,7 +478,7 @@ export class AnnotationSidebarView extends ItemView {
 
   private renderHeader(container: Element, file: TFile | null): void {
     const header = container.createDiv({ cls: "yh-ov-head" });
-    header.createSpan({ cls: "yh-ov-title", text: "Inklight" });
+    renderReadingPanelSwitch(header, "annotations", () => void this.plugin.activateBookshelf());
     const actions = header.createDiv({ cls: "yh-ov-head-actions" });
 
     if (file && isReadingNoteSource(file)) {

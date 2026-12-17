@@ -2,7 +2,7 @@
 
 yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, and EPUB. Highlights, notes, and tags are stored separately from source files. Requires Obsidian 1.7.2 or later.
 
-**0.24.6 · U1**：新增分层目录、跳转返回、脚注与插图预览。侧栏筛选后点击「导出批注」，可另存全部匹配结果，或沿用原范围导出。
+**0.24.7**：点击左侧书本图标直接打开阅读资料库，或在右侧面板顶部切换「批注 / 资料库」。
 
 一款非侵入式的 Obsidian 阅读 + 批注插件，支持 **EPUB / PDF / Markdown** 三种格式。高亮与笔记存储在独立 sidecar JSON 中，所有批注都汇入右侧统一面板——**绝不会修改你的原始文档**。
 
@@ -127,6 +127,11 @@ yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, a
 ---
 
 ## 📋 版本历史
+
+### v0.24.7
+
+- 左侧新增独立阅读资料库图标，保留原批注入口与命令面板操作。
+- 批注和资料库顶部均可双向切换，复用现有面板，切回资料库无需重新加载全部条目。
 
 ### v0.24.6
 

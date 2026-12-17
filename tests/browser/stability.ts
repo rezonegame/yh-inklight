@@ -188,18 +188,23 @@ async function mountSidebar(count = 500) {
   const file = Object.assign(new TFile(), { path: "samples/长文阅读与批注.md", name: "长文阅读与批注.md", basename: "长文阅读与批注", extension: "md" });
   let active: any = file;
   let documentData = annotationDocument(count, file.path);
-  let reads = 0, collapsed = 0;
+  let reads = 0, collapsed = 0, libraryVisits = 0;
   let loader: (() => Promise<any>) | null = null;
   const workspace: any = { getActiveFile: () => active, on() { return () => undefined; }, rightSplit: { collapse() { collapsed++; } }, getLeaf: () => ({ async openFile() {} }) };
   const app = { workspace, vault: { getAbstractFileByPath: (path: string) => path === file.path ? file : null } };
   const store = { version: 1, async getDocument() { reads++; return loader ? loader() : documentData; }, async getIndexedDocuments() { reads++; return [documentData]; } };
-  const view = new AnnotationSidebarView({ containerEl, app } as any, { store, settings: structuredClone(DEFAULT_SETTINGS) } as any);
+  const view = new AnnotationSidebarView({ containerEl, app } as any, { store, settings: structuredClone(DEFAULT_SETTINGS), activateBookshelf() { libraryVisits++; } } as any);
   await view.onOpen();
-  return { view, store, file, content, reads: () => reads, collapsed: () => collapsed, loseFocus: () => { active = null; }, setDocument: (data: any) => { documentData = data; store.version++; }, setLoader: (value: (() => Promise<any>) | null) => { loader = value; store.version++; } };
+  return { view, store, file, content, libraryVisits: () => libraryVisits, reads: () => reads, collapsed: () => collapsed, loseFocus: () => { active = null; }, setDocument: (data: any) => { documentData = data; store.version++; }, setLoader: (value: (() => Promise<any>) | null) => { loader = value; store.version++; } };
 }
 
 async function sidebarTests() {
   const fixture = await mountSidebar();
+  const tabs = fixture.content.querySelectorAll<HTMLButtonElement>(".yh-reading-switch button");
+  assert(tabs[0].getAttribute("aria-pressed") === "true" && tabs[1].textContent === "资料库", "wrong annotation switch");
+  tabs[0].click();
+  tabs[1].click();
+  assert(fixture.libraryVisits() === 1, "library must open exactly once");
   assert(fixture.content.querySelectorAll(".yh-ov-card").length === 40, "sidebar eagerly mounted the whole library");
   assert(fixture.content.querySelector(".yh-ov-pagination")?.textContent?.includes("500"), "sidebar pagination lost results");
   const search = fixture.content.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -357,10 +362,16 @@ async function readerTests() {
 async function libraryTests(capture?: (name: string) => Promise<void>) {
   const root = document.createElement("div");
   document.body.replaceChildren(root);
+  let annotationVisits = 0;
   const view: any = new ReadingLibraryView({} as any, {} as any, () => {}, () => {}, () => ({} as any), () => true,
-    { getMany: async () => new Map() } as any, "fixture");
+    { getMany: async () => new Map() } as any, "fixture", () => annotationVisits++);
   view.contentEl = root;
   view.buildShell();
+  const tabs = root.querySelectorAll<HTMLButtonElement>(".yh-reading-switch button");
+  assert(tabs[1].getAttribute("aria-pressed") === "true" && tabs[0].textContent === "批注", "wrong library switch");
+  tabs[1].click();
+  tabs[0].click();
+  assert(annotationVisits === 1, "annotations must open exactly once");
   view.entries = Array.from({ length: 301 }, (_, i) => {
     const path = "非常长的路径/abc/" + i + ".pdf";
     return { file: { path, stat: { mtime: 1 } }, item: { path, extension: "pdf", kind: "pdf", parentPath: path,
