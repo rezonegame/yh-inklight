@@ -1,12 +1,14 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
- * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和 vault 事件
+ * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和 vault 事件
  * [POS]: 插件装配根，协调模块但不修改用户 Markdown 原文；撤销通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 import { addIcon, Editor, MarkdownPostProcessorContext, MarkdownView, Modal, Notice, Platform, Plugin, TFile, TFolder } from "obsidian";
 
+import { AnchorRepairView } from "./src/views/anchorRepairView";
+import { AnnotationHealth } from "./src/views/annotationHealth";
 import { createTextAnchor, relocateDocumentAnchors } from "./src/anchor/textAnchor";
 import { createHighlightExtension } from "./src/editor/highlightExtension";
 import { installReadingViewHighlights, refreshReadingViewHighlights } from "./src/editor/readingViewHighlight";
@@ -96,6 +98,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   private annotationLinks!: AnnotationLinkService;
   private epubDeviceProfileStore!: EpubDeviceProfileStore;
   private bookCoverCache!: BookCoverCache;
+  repair!: AnchorRepairView;
   private lastSelection: SelectionSnapshot | null = null;
   private readonly renameMigrationTimers = new Map<TFile, { oldPath: string; timer: number }>();
   private annotationUndo: {
@@ -145,6 +148,12 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         () => this.resetEpubReadingProfile(),
         this.bookCoverCache,
         (path) => this.refreshReadingLibrary(path),
+        () => void this.activateSidebar(),
+        path => {
+          for (const panel of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
+            if (panel.view instanceof AnnotationSidebarView) panel.view.refreshChapterReview(path);
+          }
+        },
       ),
     );
     // 把 foliate 支持的所有电子书格式绑定到阅读器视图：registerView 只注册视图工厂，
@@ -180,7 +189,9 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       }),
     ]);
 
+    this.repair = new AnchorRepairView(this.app, this.store, (file) => this.refreshAnnotations(file));
     this.toolbar = new SelectionToolbar({
+      repair: this.repair,
       onHighlight: (color) => this.createHighlight(color),
       onComment: () => this.createComment(),
       onCopy: () => this.copySelection(),
@@ -257,6 +268,8 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.health?.close();
+    this.repair?.dispose();
     this.readingNoteSync?.dispose();
     for (const pending of this.renameMigrationTimers.values()) window.clearTimeout(pending.timer);
     this.renameMigrationTimers.clear();
@@ -404,6 +417,20 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
   private registerCommands(): void {
+    this.addCommand({
+      id: "confirm-anchor-repair",
+      name: "用选区重新定位失联批注",
+      checkCallback: checking => {
+        if (!this.repair.available()) return false;
+        if (!checking) void this.repair.confirmSelection();
+        return true;
+      },
+    });
+    this.addCommand({
+      id: "annotation-health",
+      name: "批注健康检查",
+      callback: () => this.showAnnotationHealth(),
+    });
     this.addCommand({
       id: "epub-jump-back",
       name: "电子书：回到跳转前",
@@ -886,6 +913,20 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   private activeEditor(): { editor: Editor; file: TFile | null } | null {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
     return view ? { editor: view.editor, file: view.file } : null;
+  }
+
+  private health?: AnnotationHealth;
+  showAnnotationHealth(): void {
+    this.health?.close();
+    this.health = new AnnotationHealth(this.app, this.store);
+    this.health.open();
+  }
+
+  chapterReader(path: string): EpubReaderView | undefined {
+    for (const leaf of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
+      if (leaf.view instanceof EpubReaderView && leaf.view.file?.path === path) return leaf.view;
+    }
+    return undefined;
   }
 
   async activateSidebar(): Promise<void> {

@@ -2751,3 +2751,28 @@ a.yh-epub-goto-link:hover {
     pointer-events: auto;
   }
 }
+
+/* Reading review and diagnostics */
+.yh-overview .yh-review-chapter { flex: 1 0 100%; width: 100%; min-width: 0; text-overflow: ellipsis; }
+.yh-overview .yh-health-action { width: 100%; color: var(--yh-action); background: var(--background-secondary); box-shadow: none; }
+.yh-health-warning { color: var(--text-error); font-weight: 600; }
+.yh-overview .yh-ov-card.is-orphaned { opacity: 1; }
+.yh-health-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-block: 12px; }
+.yh-health-results, .yh-repair-preview { max-height: 60dvh; overflow: auto; overflow-wrap: anywhere; }
+.yh-repair-preview blockquote { white-space: pre-wrap; }
+.yh-health-row { padding-block: 12px; border-top: 1px solid var(--background-modifier-border); }
+.yh-health-row button { float: right; }
+.yh-health-row small { color: var(--text-muted); }
+.yh-selection-toolbar .yh-repair-hidden { display: none; }
+.yh-epub-context-menu, .yh-selection-toolbar { gap: 4px; border-radius: 8px; }
+.yh-epub-context-menu .yh-toolbar-action { padding: 0; background: transparent; border: none; box-shadow: none; }
+.yh-epub-context-menu .yh-toolbar-action:hover { background: var(--background-modifier-hover); }
+@media (pointer: coarse), (max-width: 720px) {
+  .yh-health-row button, .yh-health-bar button, .yh-overview .yh-health-action, .yh-overview .yh-review-chapter {
+    min-height: 44px; min-width: 44px;
+  }
+  .yh-selection-toolbar .yh-toolbar-sep, .yh-epub-context-menu .yh-toolbar-sep { display: none; }
+  .yh-selection-toolbar, .yh-epub-context-menu { max-height: 45dvh; overflow-y: auto; }
+  .yh-overview .yh-ov-filter-row.is-open { max-height: 30dvh; overflow-y: auto; }
+  .yh-overview.is-short .yh-ov-filter-row.is-open { max-height: 58px; box-sizing: border-box; }
+}

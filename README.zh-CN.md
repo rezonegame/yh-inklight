@@ -2,7 +2,9 @@
 
 yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, and EPUB. Highlights, notes, and tags are stored separately from source files. Requires Obsidian 1.7.2 or later.
 
-**0.24.7**：点击左侧书本图标直接打开阅读资料库，或在右侧面板顶部切换「批注 / 资料库」。
+**0.24.11 · U2**：支持 EPUB 章节回顾、批注健康检查与 Markdown 失联批注手动重新定位。
+
+点击左侧书本图标直接打开阅读资料库，或在右侧面板顶部切换「批注 / 资料库」。
 
 一款非侵入式的 Obsidian 阅读 + 批注插件，支持 **EPUB / PDF / Markdown** 三种格式。高亮与笔记存储在独立 sidecar JSON 中，所有批注都汇入右侧统一面板——**绝不会修改你的原始文档**。
 
@@ -127,6 +129,13 @@ yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, a
 ---
 
 ## 📋 版本历史
+
+### v0.24.11
+
+- **章节回顾**：打开 EPUB，在批注侧栏选择「当前文件」并展开筛选。章节数量按卡片统计，可叠加标签、颜色和搜索，选「全部章节」清除。跨小节、旧版缺少位置或未加载的歧义位置列为「未定位」，不按标题猜测，不扫描整书。
+- **健康检查**：在侧栏筛选区或命令面板打开「批注健康检查」。按需只读检查索引、批注文件及绑定笔记；可停止、复制结果。未加载或未验证不等于失联。
+- **重新定位**：筛选「已失联」，点击 Markdown 卡片的「重新定位」。在同一文档编辑模式选中新正文，点击定位图标或运行「用选区重新定位失联批注」。核对前后摘录和关联 ID 后确认。写前备份，保留原链接、评论和标签。原文及关联锚点未变时可在 15 秒内撤销。暂不支持 PDF、电子书手动修复。
+- **交互**：三种格式统一高亮、批注、复制与总览的操作顺序，设置页区分手动导出目录和自动同步阅读笔记目录，保留现有配置。
 
 ### v0.24.7
 

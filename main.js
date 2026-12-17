@@ -7758,7 +7758,10 @@ __export(main_exports, {
   default: () => OverlayAnnotationsPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian23 = require("obsidian");
+var import_obsidian25 = require("obsidian");
+
+// src/views/anchorRepairView.ts
+var import_obsidian = require("obsidian");
 
 // src/anchor/fuzzyMatch.ts
 function findBestFuzzyMatch(source, target, expectedStart, budget) {
@@ -7988,10 +7991,216 @@ function normalizeLineEndings(content) {
   return content.replace(/\r\n/g, "\n");
 }
 
+// src/storage/anchorRepair.ts
+function related(doc, target) {
+  const matches = [...doc.highlights, ...doc.comments].filter((m3) => m3.id === target);
+  if (matches.length !== 1 || !target) throw new Error("\u65E0\u6CD5\u552F\u4E00\u786E\u8BA4\u6279\u6CE8");
+  const selected = matches[0];
+  const same = (m3) => m3.anchor.startOffset === selected.anchor.startOffset && m3.anchor.endOffset === selected.anchor.endOffset && m3.anchor.selectedText === selected.anchor.selectedText;
+  const note = doc.comments.find((item) => item.id === target);
+  const highlightId = note ? note.highlightId : target;
+  const highlight = doc.highlights.find((h3) => h3.id === highlightId);
+  if (highlightId && !highlight) throw new Error("\u5173\u8054\u9AD8\u4EAE\u5DF2\u7F3A\u5931");
+  const legacy = doc.comments.filter((n3) => !n3.highlightId && same(n3));
+  const nearby = doc.highlights.filter(same);
+  if (legacy.length && nearby.length && (legacy.length !== 1 || nearby.length !== 1)) {
+    throw new Error("\u65E7\u6279\u6CE8\u5173\u8054\u4E0D\u660E\u786E\uFF0C\u5DF2\u505C\u6B62");
+  }
+  const parent = highlight ?? (legacy.length ? nearby[0] : void 0);
+  const records = parent ? [parent, ...doc.comments.filter((n3) => n3.highlightId === parent.id || legacy.includes(n3))] : [selected];
+  if (!records.every(same) || records.some((m3) => !m3.id || [...doc.highlights, ...doc.comments].filter((x3) => x3.id === m3.id).length !== 1)) {
+    throw new Error("\u5173\u8054\u8BB0\u5F55\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62");
+  }
+  return records;
+}
+function planRepair(doc, target, next) {
+  const records = related(doc, target);
+  if (!doc.filePath.toLowerCase().endsWith(".md") || !records.some((m3) => m3.orphaned) || !next.selectedText.trim()) {
+    throw new Error("\u4EC5\u53EF\u91CD\u65B0\u5B9A\u4F4D\u5DF2\u5931\u8054\u7684 Markdown \u6279\u6CE8");
+  }
+  const before = records.map(({ id, anchor, orphaned }) => ({ id, anchor, orphaned }));
+  const after = records.map(({ id }) => ({ id, anchor: next, orphaned: false }));
+  return { path: doc.filePath, target, before, after };
+}
+function applyRepair(doc, change) {
+  const records = related(doc, change.target);
+  const state = records.map(({ id, anchor, orphaned }) => ({ id, anchor, orphaned }));
+  if (doc.filePath !== change.path || JSON.stringify(state) !== JSON.stringify(change.before)) {
+    throw new Error("\u951A\u70B9\u6216\u5173\u8054\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
+  }
+  const patches = new Map(change.after.map((item) => [item.id, item]));
+  const update = (item) => patches.has(item.id) ? { ...item, ...patches.get(item.id) } : item;
+  const result = { ...doc, highlights: doc.highlights.map(update), comments: doc.comments.map(update) };
+  const next = related(result, change.target);
+  if (next.length !== records.length || next.some((m3) => !patches.has(m3.id))) throw new Error("\u65B0\u4F4D\u7F6E\u5B58\u5728\u5173\u8054\u51B2\u7A81");
+  return result;
+}
+
+// src/views/anchorRepairView.ts
+var AnchorRepairView = class {
+  constructor(app, store, refresh) {
+    this.app = app;
+    this.store = store;
+    this.refresh = refresh;
+    this.closed = false;
+  }
+  dispose() {
+    this.closed = true;
+    this.cancel();
+    this.undo?.hide();
+  }
+  cancel() {
+    this.pending?.notice.hide();
+    this.pending = void 0;
+    this.preview?.close();
+    this.preview = void 0;
+  }
+  start(file, id) {
+    this.cancel();
+    const message = createFragment();
+    message.createSpan({ text: "\u5728\u300C" + file.basename + "\u300D\u7F16\u8F91\u6A21\u5F0F\u4E2D\u9009\u62E9\u65B0\u7684\u6B63\u6587\u4F4D\u7F6E " });
+    message.createEl("button", { text: "\u53D6\u6D88" }).onclick = () => this.cancel();
+    this.pending = { file, path: file.path, id, notice: new import_obsidian.Notice(message, 0) };
+    const leaf = this.app.workspace.getLeavesOfType("markdown").find((l3) => l3.view instanceof import_obsidian.MarkdownView && l3.view.file === file);
+    if (leaf) this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    else void this.app.workspace.getLeaf("tab").openFile(file);
+  }
+  available() {
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+    return !!this.pending && view?.file === this.pending.file && view.getMode() === "source" && !!view.editor.getSelection().trim();
+  }
+  async confirmSelection() {
+    const pending2 = this.pending;
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+    if (!pending2 || !view || !this.available()) return;
+    const { editor } = view;
+    const { file, path, id } = pending2;
+    const source = editor.getValue().replace(/\r\n?/g, "\n");
+    const next = createTextAnchor(source, editor.posToOffset(editor.getCursor("from")), editor.posToOffset(editor.getCursor("to")));
+    const valid = () => !this.closed && file.path === path && view.file === file && view.editor.getValue().replace(/\r\n?/g, "\n") === source;
+    try {
+      if (next.selectedText !== editor.getSelection() || editor.listSelections().length !== 1) throw new Error("\u8BF7\u9009\u62E9\u4E00\u6BB5\u8FDE\u7EED\u6B63\u6587");
+      const change = planRepair(await this.store.getFreshDocument(file), id, next);
+      if (pending2 !== this.pending || !valid()) return;
+      this.preview?.close();
+      const modal = this.preview = new import_obsidian.Modal(this.app);
+      modal.setTitle("\u786E\u8BA4\u91CD\u65B0\u5B9A\u4F4D");
+      const content = modal.contentEl;
+      content.addClass("yh-repair-preview");
+      content.createEl("small", { text: path + " \xB7 " + change.before.map((m3) => m3.id).join(" / ") });
+      content.createEl("h4", { text: "\u539F\u6458\u5F55" });
+      content.createEl("blockquote", { text: change.before[0].anchor.selectedText });
+      content.createEl("h4", { text: "\u65B0\u4F4D\u7F6E" });
+      const quote = content.createEl("blockquote");
+      quote.createSpan({ text: next.prefix });
+      quote.createEl("mark", { text: next.selectedText });
+      quote.createSpan({ text: next.suffix });
+      const buttons = content.createDiv({ cls: "yh-health-bar" });
+      buttons.createEl("button", { text: "\u53D6\u6D88" }).onclick = () => modal.close();
+      const save = buttons.createEl("button", { text: "\u786E\u8BA4\u91CD\u65B0\u5B9A\u4F4D", cls: "mod-cta" });
+      save.onclick = async () => {
+        save.disabled = true;
+        try {
+          await this.store.repairAnchors(file, change, source, () => valid() && pending2 === this.pending && modal.modalEl.isConnected);
+          this.cancel();
+          this.undo?.hide();
+          const message = createFragment();
+          message.createSpan({ text: "\u5DF2\u91CD\u65B0\u5B9A\u4F4D \xB7 " });
+          const undo = message.createEl("button", { text: "\u64A4\u9500" });
+          const notice = this.undo = new import_obsidian.Notice(message, 15e3);
+          undo.onclick = async () => {
+            undo.disabled = true;
+            try {
+              await this.store.repairAnchors(file, { ...change, before: change.after, after: change.before }, source, valid);
+              notice.hide();
+              await this.refresh(file);
+              new import_obsidian.Notice("\u5DF2\u64A4\u9500\u91CD\u65B0\u5B9A\u4F4D");
+            } catch (e3) {
+              new import_obsidian.Notice(String(e3));
+            }
+          };
+          await this.refresh(file);
+        } catch (e3) {
+          modal.close();
+          new import_obsidian.Notice(String(e3));
+        }
+      };
+      modal.open();
+    } catch (e3) {
+      new import_obsidian.Notice(String(e3));
+    }
+  }
+};
+
+// src/views/annotationHealth.ts
+var import_obsidian2 = require("obsidian");
+var AnnotationHealth = class extends import_obsidian2.Modal {
+  constructor(app, store) {
+    super(app);
+    this.store = store;
+    this.controller = new AbortController();
+  }
+  onOpen() {
+    this.setTitle("\u6279\u6CE8\u5065\u5EB7\u68C0\u67E5");
+    const bar = this.contentEl.createDiv({ cls: "yh-health-bar" });
+    const status = bar.createSpan({ text: "\u6B63\u5728\u68C0\u67E5\u7D22\u5F15\u2026", attr: { role: "status" } });
+    const stop = bar.createEl("button", { text: "\u505C\u6B62" });
+    const list = this.contentEl.createDiv({ cls: "yh-health-results" });
+    stop.onclick = () => {
+      this.controller.abort();
+      stop.disabled = true;
+      status.setText("\u68C0\u67E5\u5DF2\u505C\u6B62");
+    };
+    const loaded = /* @__PURE__ */ new Set();
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const state = leaf.getViewState().state;
+      if (!leaf.isDeferred && typeof state?.file === "string") loaded.add(state.file);
+    });
+    void this.scan(loaded, status, list).catch(() => {
+      if (!this.controller.signal.aborted) status.setText("\u65E0\u6CD5\u8BFB\u53D6\u6279\u6CE8\u7D22\u5F15\uFF0C\u5DF2\u505C\u6B62\u68C0\u67E5");
+    }).finally(() => stop.remove());
+  }
+  async scan(loaded, status, list) {
+    const signal = this.controller.signal;
+    const rows = [];
+    let count = 0;
+    for await (const batch of this.store.inspectAnnotations(signal, loaded)) {
+      count = batch.completed;
+      status.setText("\u5DF2\u68C0\u67E5 " + count + " / " + batch.total);
+      for (const issue of batch.issues) rows.push({ ...issue, path: batch.path });
+    }
+    if (signal.aborted) return;
+    const pending2 = (reason) => reason === "\u6765\u6E90\u6682\u672A\u52A0\u8F7D" || reason === "\u951A\u70B9\u5C1A\u672A\u9A8C\u8BC1";
+    rows.sort((a3, b3) => Number(pending2(a3.reason)) - Number(pending2(b3.reason)));
+    status.setText("\u5DF2\u68C0\u67E5 " + count + " \u4E2A\u6765\u6E90 \xB7 " + rows.filter((r3) => !pending2(r3.reason)).length + " \u9879\u9700\u6838\u5BF9");
+    const more = this.contentEl.createEl("button", { text: "\u663E\u793A\u66F4\u591A" });
+    let offset = 0;
+    const append = () => {
+      for (const row of rows.slice(offset, offset + 40)) {
+        const item = list.createDiv({ cls: "yh-health-row" });
+        const copy = item.createEl("button", { cls: "yh-icon-btn", attr: { "aria-label": "\u590D\u5236\u68C0\u67E5\u7ED3\u679C", title: "\u590D\u5236\u68C0\u67E5\u7ED3\u679C" } });
+        (0, import_obsidian2.setIcon)(copy, "copy");
+        copy.onclick = () => void navigator.clipboard.writeText([row.path, row.reason, row.id, row.excerpt].filter(Boolean).join("\n")).then(() => new import_obsidian2.Notice("\u5DF2\u590D\u5236\u68C0\u67E5\u7ED3\u679C"), () => new import_obsidian2.Notice("\u590D\u5236\u5931\u8D25"));
+        item.createEl("strong", { text: row.reason });
+        item.createDiv({ text: row.path });
+        item.createEl("small", { text: row.excerpt });
+      }
+      offset += 40;
+      if (offset >= rows.length) more.remove();
+    };
+    more.onclick = append;
+    append();
+  }
+  onClose() {
+    this.controller.abort();
+    this.contentEl.empty();
+  }
+};
+
 // src/editor/highlightExtension.ts
 var import_state = require("@codemirror/state");
 var import_view = require("@codemirror/view");
-var import_obsidian = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/editor/highlightColors.ts
 var HIGHLIGHT_BACKGROUND = {
@@ -8093,7 +8302,7 @@ function createHighlightExtension(options) {
         );
       }
       filePath() {
-        return this.view.state.field(import_obsidian.editorInfoField).file?.path ?? null;
+        return this.view.state.field(import_obsidian3.editorInfoField).file?.path ?? null;
       }
     },
     {
@@ -8103,13 +8312,13 @@ function createHighlightExtension(options) {
 }
 
 // src/editor/readingViewHighlight.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 var MARK_SELECTOR = ".yh-reading-highlight, mark.yh-highlight";
 var MOBILE_RENDER_DELAYS = [0, 80, 220, 520, 900];
 var DESKTOP_RENDER_DELAYS = [0, 40, 160];
 var projections = /* @__PURE__ */ new Set();
 function installReadingViewHighlights(options) {
-  const component = new import_obsidian2.MarkdownRenderChild(options.root);
+  const component = new import_obsidian4.MarkdownRenderChild(options.root);
   let frame = null;
   let disposed = false;
   let dirty = true;
@@ -8127,7 +8336,7 @@ function installReadingViewHighlights(options) {
       refreshReadingViewHighlights(options.root, options.getMarks?.() ?? options.marks);
     });
   };
-  const delays = import_obsidian2.Platform.isMobile ? MOBILE_RENDER_DELAYS : DESKTOP_RENDER_DELAYS;
+  const delays = import_obsidian4.Platform.isMobile ? MOBILE_RENDER_DELAYS : DESKTOP_RENDER_DELAYS;
   for (const delay of delays) {
     const timer = window.setTimeout(render, delay);
     component.register(() => window.clearTimeout(timer));
@@ -8425,7 +8634,7 @@ function splitTextRange(node, start, end) {
 }
 
 // src/editor/selectionToolbar.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 
 // src/tags/tagDomain.ts
 var MAX_ENABLED_ANNOTATION_TAGS = 5;
@@ -8750,8 +8959,10 @@ var SelectionToolbar = class {
       this.hide();
       return;
     }
+    this.repairButton?.toggleClass("yh-repair-hidden", !this.options.repair?.available());
     const rect = range.getBoundingClientRect();
-    this.element.style.left = `${Math.max(8, rect.left + rect.width / 2)}px`;
+    const half = this.element.offsetWidth / 2 + 8;
+    this.element.style.left = `${Math.max(half, Math.min(window.innerWidth - half, rect.left + rect.width / 2))}px`;
     this.element.style.top = `${Math.max(8, rect.top - 46)}px`;
     this.element.toggleClass("is-visible", true);
     this.visible = true;
@@ -8770,13 +8981,22 @@ var SelectionToolbar = class {
         attr: {
           type: "button",
           "aria-label": `\u9AD8\u4EAE ${COLOR_LABELS[color]}`,
+          title: `\u9AD8\u4EAE ${COLOR_LABELS[color]}`,
           "data-yh-color": color
         }
       });
       button.addEventListener("click", () => this.options.onHighlight(color));
     }
     this.element.createDiv({ cls: "yh-toolbar-sep" });
-    const commentButton = this.iconButton("\u6DFB\u52A0\u4FBF\u7B7E", "message-square");
+    if (this.options.repair) {
+      const button = this.repairButton = this.iconButton("\u7528\u9009\u533A\u91CD\u65B0\u5B9A\u4F4D\u5931\u8054\u6279\u6CE8", "locate");
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      button.onclick = () => {
+        void this.options.repair?.confirmSelection();
+        this.hide();
+      };
+    }
+    const commentButton = this.iconButton("\u6DFB\u52A0\u6279\u6CE8", "message-square");
     commentButton.addEventListener("click", () => this.options.onComment());
     const copyButton = this.iconButton("\u590D\u5236", "copy");
     copyButton.addEventListener("click", () => this.options.onCopy());
@@ -8792,7 +9012,7 @@ var SelectionToolbar = class {
         title: label
       }
     });
-    (0, import_obsidian3.setIcon)(button, icon);
+    (0, import_obsidian5.setIcon)(button, icon);
     return button;
   }
 };
@@ -8812,7 +9032,7 @@ function isSelectionInsideAnnotatableContent(range) {
 }
 
 // src/pdf/pdfAnnotationLayer.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 
 // src/pdf/textLayerAnchor.ts
 function textRangeFromSelection(pageEl, range) {
@@ -8921,7 +9141,7 @@ var PdfAnnotationLayer = class {
   async createHighlight(color) {
     const snapshot = this.resolveSelection();
     if (!snapshot) {
-      new import_obsidian4.Notice("\u8BF7\u5148\u5728 PDF \u4E2D\u9009\u4E2D\u6587\u672C\u3002");
+      new import_obsidian6.Notice("\u8BF7\u5148\u5728 PDF \u4E2D\u9009\u4E2D\u6587\u672C\u3002");
       return true;
     }
     await this.options.addHighlight(snapshot.file, {
@@ -8937,7 +9157,7 @@ var PdfAnnotationLayer = class {
   async createComment(color, content, author, title = "", tagId, tagLabelSnapshot) {
     const snapshot = this.resolveSelection();
     if (!snapshot) {
-      new import_obsidian4.Notice("\u8BF7\u5148\u5728 PDF \u4E2D\u9009\u4E2D\u6587\u672C\u3002");
+      new import_obsidian6.Notice("\u8BF7\u5148\u5728 PDF \u4E2D\u9009\u4E2D\u6587\u672C\u3002");
       return true;
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -9284,7 +9504,7 @@ var PdfAnnotationLayer = class {
     const header = this.popover.createDiv({ cls: "yh-popover-header" });
     header.createSpan({ cls: "yh-popover-title", text: `PDF \u7B2C ${annotation.anchor.pageNumber} \u9875` });
     const close = header.createEl("button", { cls: "yh-icon-button", attr: { type: "button", title: "\u5173\u95ED" } });
-    (0, import_obsidian4.setIcon)(close, "x");
+    (0, import_obsidian6.setIcon)(close, "x");
     close.addEventListener("click", () => this.hidePopover());
     const card = this.popover.createDiv({
       cls: "yh-popover-card",
@@ -9293,7 +9513,7 @@ var PdfAnnotationLayer = class {
     card.createDiv({ cls: "yh-popover-quote", text: annotation.anchor.selectedText });
     if ("content" in annotation && annotation.content) {
       const body = card.createDiv({ cls: "yh-popover-body" });
-      import_obsidian4.MarkdownRenderer.render(this.options.app, annotation.content, body, sourcePath, this.options.component);
+      import_obsidian6.MarkdownRenderer.render(this.options.app, annotation.content, body, sourcePath, this.options.component);
     }
     const width = Math.min(320, window.innerWidth - 24);
     this.popover.style.width = `${width}px`;
@@ -9360,7 +9580,7 @@ function pdfHighlightBackground(color) {
 }
 
 // src/pdf/pdfViewerAdapter.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 var PDF_PAGE_SELECTOR = ".pdf-page, .page[data-page-number], .page";
 var PDF_VIEWER_SELECTOR2 = ".pdf-container, .pdf-viewer, .pdf-embed, .workspace-leaf-content[data-type='pdf']";
 var PdfViewerAdapter = class {
@@ -9370,7 +9590,7 @@ var PdfViewerAdapter = class {
   }
   getContext() {
     const file = this.app.workspace.getActiveFile();
-    if (!(file instanceof import_obsidian5.TFile) || file.extension.toLowerCase() !== "pdf") {
+    if (!(file instanceof import_obsidian7.TFile) || file.extension.toLowerCase() !== "pdf") {
       return null;
     }
     const activeView = this.app.workspace.activeLeaf?.view;
@@ -9603,7 +9823,7 @@ var PdfViewerAdapter = class {
 };
 
 // src/links/annotationLinkService.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 
 // src/links/annotationLink.ts
 function createAnnotationUri(filePath, annotationId) {
@@ -9632,7 +9852,7 @@ var AnnotationLinkService = class {
   }
   async open(params) {
     if (!params.file || !params.id) {
-      new import_obsidian6.Notice("\u58A8\u5149\u6279\u6CE8\u94FE\u63A5\u65E0\u6548");
+      new import_obsidian8.Notice("\u58A8\u5149\u6279\u6CE8\u94FE\u63A5\u65E0\u6548");
       return false;
     }
     let target = await this.store.findAnnotationTarget(params.file, params.id);
@@ -9641,19 +9861,19 @@ var AnnotationLinkService = class {
       if (candidates.length === 1) {
         target = candidates[0];
       } else if (candidates.length > 1) {
-        new import_obsidian6.Notice("\u627E\u5230\u591A\u4E2A\u540C ID \u6279\u6CE8\uFF0C\u5DF2\u505C\u6B62\u8DF3\u8F6C\u4EE5\u4FDD\u62A4\u6570\u636E");
+        new import_obsidian8.Notice("\u627E\u5230\u591A\u4E2A\u540C ID \u6279\u6CE8\uFF0C\u5DF2\u505C\u6B62\u8DF3\u8F6C\u4EE5\u4FDD\u62A4\u6570\u636E");
         return false;
       }
     }
     if (!target) {
       const file = this.app.vault.getAbstractFileByPath(params.file);
-      if (file instanceof import_obsidian6.TFile) {
+      if (file instanceof import_obsidian8.TFile) {
         const leaf = this.app.workspace.getLeaf("tab");
         await leaf.openFile(file);
         this.app.workspace.revealLeaf(leaf);
-        new import_obsidian6.Notice("\u6279\u6CE8\u5DF2\u5220\u9664\u6216\u5C1A\u672A\u540C\u6B65");
+        new import_obsidian8.Notice("\u6279\u6CE8\u5DF2\u5220\u9664\u6216\u5C1A\u672A\u540C\u6B65");
       } else {
-        new import_obsidian6.Notice("\u627E\u4E0D\u5230\u6279\u6CE8\u6765\u6E90\u6587\u4EF6");
+        new import_obsidian8.Notice("\u627E\u4E0D\u5230\u6279\u6CE8\u6765\u6E90\u6587\u4EF6");
       }
       return false;
     }
@@ -9661,23 +9881,23 @@ var AnnotationLinkService = class {
   }
   async openLegacyEpub(filePath, cfi) {
     const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof import_obsidian6.TFile)) {
-      new import_obsidian6.Notice("\u627E\u4E0D\u5230\u5BF9\u5E94\u7535\u5B50\u4E66\u6587\u4EF6");
+    if (!(file instanceof import_obsidian8.TFile)) {
+      new import_obsidian8.Notice("\u627E\u4E0D\u5230\u5BF9\u5E94\u7535\u5B50\u4E66\u6587\u4EF6");
       return false;
     }
     return this.navigator.openEpub(file, { cfiRange: cfi, selectedText: "", chapter: "" }, "");
   }
   async openTarget(target) {
     const file = this.app.vault.getAbstractFileByPath(target.filePath);
-    if (!(file instanceof import_obsidian6.TFile)) {
-      new import_obsidian6.Notice("\u627E\u4E0D\u5230\u6279\u6CE8\u6765\u6E90\u6587\u4EF6");
+    if (!(file instanceof import_obsidian8.TFile)) {
+      new import_obsidian8.Notice("\u627E\u4E0D\u5230\u6279\u6CE8\u6765\u6E90\u6587\u4EF6");
       return false;
     }
     if (target.mode === "md") {
       const source = await this.app.vault.cachedRead(file);
       const resolved = resolveTextAnchor(source, target.anchor);
       if (resolved.orphaned) {
-        new import_obsidian6.Notice("\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u65E0\u6CD5\u53EF\u9760\u5B9A\u4F4D\u8BE5\u6279\u6CE8");
+        new import_obsidian8.Notice("\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u65E0\u6CD5\u53EF\u9760\u5B9A\u4F4D\u8BE5\u6279\u6CE8");
         return false;
       }
       return this.navigator.openMarkdown(file, resolved.anchor, target.id);
@@ -9690,13 +9910,13 @@ var AnnotationLinkService = class {
 };
 
 // src/settings/settingsTab.ts
-var import_obsidian9 = require("obsidian");
+var import_obsidian11 = require("obsidian");
 
 // src/readingNotes/readingNoteBinding.ts
-var import_obsidian8 = require("obsidian");
+var import_obsidian10 = require("obsidian");
 
 // src/readingNotes/readingNoteIdentity.ts
-var import_obsidian7 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 
 // src/readingNotes/readingNoteProjection.ts
 var MANAGED_START = "<!-- yh-inklight:managed:start -->";
@@ -9818,7 +10038,7 @@ function readReadingNoteIdentity(content) {
   }
   let metadata;
   try {
-    metadata = (0, import_obsidian7.parseYaml)(header);
+    metadata = (0, import_obsidian9.parseYaml)(header);
   } catch {
     throw new Error("\u9605\u8BFB\u7B14\u8BB0 frontmatter \u65E0\u6CD5\u89E3\u6790\uFF0C\u5DF2\u505C\u6B62\u5199\u5165");
   }
@@ -9831,7 +10051,7 @@ function readReadingNoteIdentity(content) {
 function assertReadingNoteIdentity(content, sourcePath) {
   const identity = readReadingNoteIdentity(content);
   const expectedType = sourcePath.toLowerCase().endsWith(".pdf") ? "pdf" : "ebook";
-  if (identity.sourcePath !== (0, import_obsidian7.normalizePath)(sourcePath) || identity.sourceType !== expectedType) {
+  if (identity.sourcePath !== (0, import_obsidian9.normalizePath)(sourcePath) || identity.sourceType !== expectedType) {
     throw new Error("\u9605\u8BFB\u7B14\u8BB0\u6765\u6E90\u4E0E sidecar \u7ED1\u5B9A\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62\u540C\u6B65\uFF1B\u8BF7\u901A\u8FC7\u547D\u4EE4\u786E\u8BA4\u7ED1\u5B9A");
   }
   managedRange(content);
@@ -9853,7 +10073,7 @@ function rewriteReadingNoteSource(content, oldPath, newPath, projection) {
   if (!linkIsOld && !linkIsAlreadyNew) {
     throw new Error("\u9605\u8BFB\u7B14\u8BB0\u6765\u6E90\u94FE\u63A5\u5DF2\u4FEE\u6539\uFF0C\u5DF2\u505C\u6B62\u8FC1\u79FB\u4EE5\u4FDD\u62A4\u624B\u5199\u5185\u5BB9");
   }
-  const changedHeader = header.replace(sourceLine, `inklight-source: ${JSON.stringify((0, import_obsidian7.normalizePath)(newPath))}`);
+  const changedHeader = header.replace(sourceLine, `inklight-source: ${JSON.stringify((0, import_obsidian9.normalizePath)(newPath))}`);
   const updatedFrontmatter = content.slice(0, length).replace(header, changedHeader);
   const withHeader = updatedFrontmatter + content.slice(length);
   const adjustedLinkPosition = linkPosition + changedHeader.length - header.length;
@@ -9865,7 +10085,7 @@ function rewriteReadingNoteSource(content, oldPath, newPath, projection) {
 function normalizeReadingNoteFolder(value) {
   const parts = value.trim().replace(/\\/g, "/").split("/");
   if (parts.some((part) => !part || part === "." || part === ".." || /[\u0000-\u001f]/.test(part))) return null;
-  const path = (0, import_obsidian8.normalizePath)(parts.join("/"));
+  const path = (0, import_obsidian10.normalizePath)(parts.join("/"));
   return path && path !== "/" ? path : null;
 }
 function isReadingNoteSource(file) {
@@ -9874,14 +10094,14 @@ function isReadingNoteSource(file) {
 }
 function readingNotePath(folder, source, collision = false) {
   const suffix = collision ? ` - ${hashPath(source.path)}` : "";
-  return (0, import_obsidian8.normalizePath)(`${folder}/${source.basename} - \u9605\u8BFB\u7B14\u8BB0${suffix}.md`);
+  return (0, import_obsidian10.normalizePath)(`${folder}/${source.basename} - \u9605\u8BFB\u7B14\u8BB0${suffix}.md`);
 }
 function initialReadingNote(source) {
   const kind = source.extension.toLowerCase() === "pdf" ? "pdf" : "ebook";
   return [
     "---",
     "type: inklight-reading-note",
-    `inklight-source: ${JSON.stringify((0, import_obsidian8.normalizePath)(source.path))}`,
+    `inklight-source: ${JSON.stringify((0, import_obsidian10.normalizePath)(source.path))}`,
     `inklight-source-type: ${JSON.stringify(kind)}`,
     "inklight-schema: 1",
     "---",
@@ -9923,7 +10143,7 @@ var ReadingNoteBindingService = class {
     const current = await this.store.getFreshDocument(source);
     if (current.readingNoteBinding) {
       const bound = this.app.vault.getAbstractFileByPath(current.readingNoteBinding.notePath);
-      if (!(bound instanceof import_obsidian8.TFile) || bound.extension.toLowerCase() !== "md") {
+      if (!(bound instanceof import_obsidian10.TFile) || bound.extension.toLowerCase() !== "md") {
         throw new Error(`\u7ED1\u5B9A\u7684\u9605\u8BFB\u7B14\u8BB0\u4E0D\u5B58\u5728\uFF1A${current.readingNoteBinding.notePath}`);
       }
       assertReadingNoteIdentity(await this.app.vault.read(bound), source.path);
@@ -9961,7 +10181,7 @@ var ReadingNoteBindingService = class {
     const document2 = await this.store.getFreshDocument(source);
     const notePath = document2.readingNoteBinding?.notePath;
     const note = notePath ? this.app.vault.getAbstractFileByPath(notePath) : null;
-    if (!(note instanceof import_obsidian8.TFile)) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u53EF\u786E\u8BA4\u7684\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A");
+    if (!(note instanceof import_obsidian10.TFile)) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u53EF\u786E\u8BA4\u7684\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A");
     const otherBinding = (await this.store.getIndexedDocuments()).find((candidate) => candidate.filePath !== source.path && candidate.readingNoteBinding?.notePath === note.path);
     if (otherBinding) throw new Error(`\u6B64\u9605\u8BFB\u7B14\u8BB0\u5DF2\u7ED1\u5B9A\u5230 ${otherBinding.filePath}\uFF0C\u4E0D\u80FD\u91CD\u65B0\u8BA4\u9886`);
     await this.app.vault.process(note, (content) => {
@@ -9976,7 +10196,7 @@ var ReadingNoteBindingService = class {
     for (let index = 1; index <= parts.length; index++) {
       const partial = parts.slice(0, index).join("/");
       const existing = this.app.vault.getAbstractFileByPath(partial);
-      if (existing instanceof import_obsidian8.TFolder) continue;
+      if (existing instanceof import_obsidian10.TFolder) continue;
       if (existing) throw new Error(`\u9605\u8BFB\u7B14\u8BB0\u76EE\u5F55\u88AB\u6587\u4EF6\u5360\u7528\uFF1A${partial}`);
       await this.app.vault.createFolder(partial);
     }
@@ -9995,7 +10215,7 @@ function normalizeExportFolder(value) {
 }
 
 // src/settings/settingsTab.ts
-var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
+var AnnotationSettingsTab = class extends import_obsidian11.PluginSettingTab {
   constructor(plugin) {
     super(plugin.app, plugin);
     this.plugin = plugin;
@@ -10004,8 +10224,8 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian9.Setting(containerEl).setName("\u58A8\u5149\u6279\u6CE8").setHeading();
-    new import_obsidian9.Setting(containerEl).setName("\u9ED8\u8BA4\u9AD8\u4EAE\u989C\u8272").addDropdown((dropdown) => {
+    new import_obsidian11.Setting(containerEl).setName("\u58A8\u5149\u6279\u6CE8").setHeading();
+    new import_obsidian11.Setting(containerEl).setName("\u9ED8\u8BA4\u9AD8\u4EAE\u989C\u8272").addDropdown((dropdown) => {
       for (const color of ANNOTATION_COLORS) {
         dropdown.addOption(color, COLOR_LABELS[color]);
       }
@@ -10014,13 +10234,13 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
         await this.plugin.saveSettings();
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u9ED8\u8BA4\u4F5C\u8005").addText((text) => {
+    new import_obsidian11.Setting(containerEl).setName("\u9ED8\u8BA4\u4F5C\u8005").addText((text) => {
       text.setValue(this.plugin.settings.defaultAuthor).onChange(async (value) => {
         this.plugin.settings.defaultAuthor = value.trim() || "\u8BFB\u8005";
         await this.plugin.saveSettings();
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u91CD\u547D\u540D\u65F6\u8FC1\u79FB\u6279\u6CE8").addToggle((toggle) => {
+    new import_obsidian11.Setting(containerEl).setName("\u91CD\u547D\u540D\u65F6\u8FC1\u79FB\u6279\u6CE8").addToggle((toggle) => {
       toggle.setValue(this.plugin.settings.migrateOnRename).onChange(async (value) => {
         this.plugin.settings.migrateOnRename = value;
         await this.plugin.saveSettings();
@@ -10033,8 +10253,8 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
     this.renderReadingNoteSettings();
   }
   renderExportSettings() {
-    new import_obsidian9.Setting(this.containerEl).setName("\u5BFC\u51FA\u6279\u6CE8").setHeading();
-    new import_obsidian9.Setting(this.containerEl).setName("\u6279\u6CE8\u5BFC\u51FA\u6587\u4EF6\u5939").setDesc("\u4EC5\u5F71\u54CD\u4E4B\u540E\u5BFC\u51FA\u7684 Markdown \u6458\u8981\u3002\u586B\u5199\u5E93\u5185\u8DEF\u5F84\uFF0C\u8F93\u5165 / \u4FDD\u5B58\u5230\u5E93\u6839\u76EE\u5F55\uFF1B\u7559\u7A7A\u65F6\u5355\u6587\u4EF6\u5BFC\u51FA\u4E0E\u539F\u6587\u540C\u76EE\u5F55\uFF0C\u5168\u5E93\u5BFC\u51FA\u5230\u5E93\u6839\u76EE\u5F55\u3002").addText((text) => {
+    new import_obsidian11.Setting(this.containerEl).setName("\u624B\u52A8\u5BFC\u51FA \xB7 \u6279\u6CE8\u6458\u8981").setHeading();
+    new import_obsidian11.Setting(this.containerEl).setName("\u6279\u6CE8\u5BFC\u51FA\u6587\u4EF6\u5939").setDesc("\u4EC5\u5F71\u54CD\u4E4B\u540E\u5BFC\u51FA\u7684 Markdown \u6458\u8981\u3002\u586B\u5199\u5E93\u5185\u8DEF\u5F84\uFF0C\u8F93\u5165 / \u4FDD\u5B58\u5230\u5E93\u6839\u76EE\u5F55\uFF1B\u7559\u7A7A\u65F6\u5355\u6587\u4EF6\u5BFC\u51FA\u4E0E\u539F\u6587\u540C\u76EE\u5F55\uFF0C\u5168\u5E93\u5BFC\u51FA\u5230\u5E93\u6839\u76EE\u5F55\u3002").addText((text) => {
       text.setValue(this.plugin.settings.exportFolder);
       new VaultFolderSuggest(this.app, text.inputEl);
       text.onChange(async (value) => {
@@ -10051,8 +10271,8 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
   }
   renderReadingNoteSettings() {
     const { containerEl } = this;
-    new import_obsidian9.Setting(containerEl).setName("\u9605\u8BFB\u7B14\u8BB0").setHeading();
-    new import_obsidian9.Setting(containerEl).setName("\u9605\u8BFB\u7B14\u8BB0\u6587\u4EF6\u5939").setDesc("PDF \u548C\u7535\u5B50\u4E66\u7684\u9605\u8BFB\u7B14\u8BB0\u9ED8\u8BA4\u4FDD\u5B58\u4F4D\u7F6E\u3002").addText((text) => {
+    new import_obsidian11.Setting(containerEl).setName("\u81EA\u52A8\u540C\u6B65 \xB7 \u9605\u8BFB\u7B14\u8BB0").setHeading();
+    new import_obsidian11.Setting(containerEl).setName("\u9605\u8BFB\u7B14\u8BB0\u6587\u4EF6\u5939").setDesc("\u65B0\u5EFA PDF \u548C\u7535\u5B50\u4E66\u9605\u8BFB\u7B14\u8BB0\u65F6\u4F7F\u7528\u3002\u5DF2\u7ED1\u5B9A\u7684\u7B14\u8BB0\u4ECD\u5728\u539F\u4F4D\u7F6E\u540C\u6B65\uFF0C\u4E0D\u5F71\u54CD\u624B\u52A8\u5BFC\u51FA\u7684\u6458\u8981\u3002").addText((text) => {
       text.setValue(this.plugin.settings.readingNoteFolder);
       new VaultFolderSuggest(this.app, text.inputEl);
       text.onChange(async (value) => {
@@ -10069,7 +10289,7 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
   }
   renderTagSettings() {
     const { containerEl } = this;
-    new import_obsidian9.Setting(containerEl).setName("\u6279\u6CE8\u6807\u7B7E").setHeading();
+    new import_obsidian11.Setting(containerEl).setName("\u6279\u6CE8\u6807\u7B7E").setHeading();
     containerEl.createDiv({
       cls: "setting-item-description",
       text: `\u6807\u7B7E\u7528\u4E8E\u5206\u7C7B\u7B14\u8BB0\u548C\u60F3\u6CD5\u3002\u6700\u591A\u542F\u7528 ${MAX_ENABLED_ANNOTATION_TAGS} \u4E2A\uFF1B\u4FEE\u6539\u540D\u79F0\u4F1A\u7ACB\u5373\u540C\u6B65\u663E\u793A\uFF0C\u4E0D\u4F1A\u6279\u91CF\u6539\u5199\u6279\u6CE8\u6587\u4EF6\u3002`
@@ -10081,7 +10301,7 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
     const actions = section.createDiv({ cls: "yh-tag-settings-actions" });
     const add = actions.createEl("button", { text: "\u6DFB\u52A0\u6807\u7B7E", attr: { type: "button" } });
     const reset = actions.createEl("button", { attr: { type: "button", title: "\u6062\u590D\u9ED8\u8BA4\u6807\u7B7E", "aria-label": "\u6062\u590D\u9ED8\u8BA4\u6807\u7B7E" } });
-    (0, import_obsidian9.setIcon)(reset, "rotate-ccw");
+    (0, import_obsidian11.setIcon)(reset, "rotate-ccw");
     const save = actions.createEl("button", { text: "\u4FDD\u5B58\u6807\u7B7E", cls: "mod-cta", attr: { type: "button" } });
     const refreshValidation = () => {
       const validation = validateAnnotationTags(draft);
@@ -10121,7 +10341,7 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
           refreshValidation();
         });
         const up = row.createEl("button", { attr: { type: "button", title: "\u4E0A\u79FB", "aria-label": "\u4E0A\u79FB" } });
-        (0, import_obsidian9.setIcon)(up, "chevron-up");
+        (0, import_obsidian11.setIcon)(up, "chevron-up");
         up.disabled = index === 0;
         up.addEventListener("click", () => {
           [draft[index - 1], draft[index]] = [draft[index], draft[index - 1]];
@@ -10129,7 +10349,7 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
           refreshValidation();
         });
         const down = row.createEl("button", { attr: { type: "button", title: "\u4E0B\u79FB", "aria-label": "\u4E0B\u79FB" } });
-        (0, import_obsidian9.setIcon)(down, "chevron-down");
+        (0, import_obsidian11.setIcon)(down, "chevron-down");
         down.disabled = index === draft.length - 1;
         down.addEventListener("click", () => {
           [draft[index], draft[index + 1]] = [draft[index + 1], draft[index]];
@@ -10151,7 +10371,7 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
       const candidate = [...cloneDefaultAnnotationTags(), ...customTags];
       const validation = validateAnnotationTags(candidate);
       if (validation) {
-        new import_obsidian9.Notice(`\u65E0\u6CD5\u6062\u590D\u9ED8\u8BA4\u6807\u7B7E\uFF1A${validation}`);
+        new import_obsidian11.Notice(`\u65E0\u6CD5\u6062\u590D\u9ED8\u8BA4\u6807\u7B7E\uFF1A${validation}`);
         return;
       }
       draft = candidate;
@@ -10161,13 +10381,13 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
     save.addEventListener("click", async () => {
       const validation = validateAnnotationTags(draft);
       if (validation) {
-        new import_obsidian9.Notice(validation);
+        new import_obsidian11.Notice(validation);
         refreshValidation();
         return;
       }
       this.plugin.settings.annotationTags = draft.map((tag) => ({ ...tag, name: normalizeTagLabel(tag.name) }));
       await this.plugin.saveSettings();
-      new import_obsidian9.Notice("\u6279\u6CE8\u6807\u7B7E\u5DF2\u4FDD\u5B58");
+      new import_obsidian11.Notice("\u6279\u6CE8\u6807\u7B7E\u5DF2\u4FDD\u5B58");
       this.display();
     });
     renderRows();
@@ -10176,9 +10396,9 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
   /** EPUB 阅读相关设置：统一排版 profile 与批注高亮样式。 */
   renderEpubSettings() {
     const { containerEl } = this;
-    new import_obsidian9.Setting(containerEl).setName(`EPUB \u9605\u8BFB\uFF08\u5F53\u524D\u8BBE\u5907\uFF1A${this.plugin.getEpubReadingDeviceLabel()}\uFF09`).setHeading();
+    new import_obsidian11.Setting(containerEl).setName(`EPUB \u9605\u8BFB\uFF08\u5F53\u524D\u8BBE\u5907\uFF1A${this.plugin.getEpubReadingDeviceLabel()}\uFF09`).setHeading();
     const profile = this.getEpubProfile();
-    new import_obsidian9.Setting(containerEl).setName("\u5B57\u4F53").setDesc("\u4EC5\u4F7F\u7528\u672C\u673A\u6216\u4E66\u7C4D\u5DF2\u6709\u5B57\u4F53\uFF0C\u4E0D\u4E0B\u8F7D\u5B57\u4F53\u6587\u4EF6\u3002").addDropdown((dropdown) => {
+    new import_obsidian11.Setting(containerEl).setName("\u5B57\u4F53").setDesc("\u4EC5\u4F7F\u7528\u672C\u673A\u6216\u4E66\u7C4D\u5DF2\u6709\u5B57\u4F53\uFF0C\u4E0D\u4E0B\u8F7D\u5B57\u4F53\u6587\u4EF6\u3002").addDropdown((dropdown) => {
       dropdown.addOption("publisher", "\u8DDF\u968F\u4E66\u7C4D");
       dropdown.addOption("serif", "\u886C\u7EBF\u5B57\u4F53");
       dropdown.addOption("sans", "\u65E0\u886C\u7EBF\u5B57\u4F53");
@@ -10187,12 +10407,12 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
         await this.updateEpubProfile({ fontFamily: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u542F\u7528\u672C\u673A\u5B57\u4F53").setDesc("\u4F7F\u7528\u5F53\u524D\u8BBE\u5907\u5DF2\u5B89\u88C5\u7684\u5B57\u4F53\uFF0C\u4E0D\u4E0B\u8F7D\u5B57\u4F53\u6587\u4EF6\uFF1B\u5B57\u4F53\u4E0D\u5B58\u5728\u65F6\u81EA\u52A8\u56DE\u9000\u3002").addToggle((toggle) => {
+    new import_obsidian11.Setting(containerEl).setName("\u542F\u7528\u672C\u673A\u5B57\u4F53").setDesc("\u4F7F\u7528\u5F53\u524D\u8BBE\u5907\u5DF2\u5B89\u88C5\u7684\u5B57\u4F53\uFF0C\u4E0D\u4E0B\u8F7D\u5B57\u4F53\u6587\u4EF6\uFF1B\u5B57\u4F53\u4E0D\u5B58\u5728\u65F6\u81EA\u52A8\u56DE\u9000\u3002").addToggle((toggle) => {
       toggle.setValue(profile.customFontEnabled === true).onChange(async (value) => {
         await this.updateEpubProfile({ customFontEnabled: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text) => {
+    new import_obsidian11.Setting(containerEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text) => {
       let latestValue = profile.customFontFamily ?? "";
       text.setPlaceholder("Microsoft YaHei").setValue(latestValue).onChange((value) => {
         latestValue = value;
@@ -10206,29 +10426,29 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
         }));
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u9605\u8BFB\u5B57\u53F7").setDesc("EPUB \u6B63\u6587\u57FA\u7840\u5B57\u53F7\uFF08px\uFF09\u3002").addSlider((slider) => {
+    new import_obsidian11.Setting(containerEl).setName("\u9605\u8BFB\u5B57\u53F7").setDesc("EPUB \u6B63\u6587\u57FA\u7840\u5B57\u53F7\uFF08px\uFF09\u3002").addSlider((slider) => {
       slider.setLimits(12, 28, 1).setValue(profile.fontSize).setDynamicTooltip().onChange(async (value) => {
         await this.updateEpubProfile({ fontSize: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u884C\u8DDD").setDesc("\u6B63\u6587\u884C\u9AD8\u500D\u6570\uFF0C\u8303\u56F4 1.4 \u81F3 2.2\u3002").addSlider((slider) => {
+    new import_obsidian11.Setting(containerEl).setName("\u884C\u8DDD").setDesc("\u6B63\u6587\u884C\u9AD8\u500D\u6570\uFF0C\u8303\u56F4 1.4 \u81F3 2.2\u3002").addSlider((slider) => {
       slider.setLimits(1.4, 2.2, 0.1).setValue(profile.lineHeight).setDynamicTooltip().onChange(async (value) => {
         await this.updateEpubProfile({ lineHeight: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u6B63\u6587\u5BBD\u5EA6").setDesc("\u6B63\u6587\u6700\u5927\u5BBD\u5EA6\uFF08px\uFF09\uFF0C\u8303\u56F4 520 \u81F3 1000\u3002").addSlider((slider) => {
+    new import_obsidian11.Setting(containerEl).setName("\u6B63\u6587\u5BBD\u5EA6").setDesc("\u6B63\u6587\u6700\u5927\u5BBD\u5EA6\uFF08px\uFF09\uFF0C\u8303\u56F4 520 \u81F3 1000\u3002").addSlider((slider) => {
       slider.setLimits(520, 1e3, 10).setValue(profile.contentWidth).setDynamicTooltip().onChange(async (value) => {
         await this.updateEpubProfile({ contentWidth: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u6B63\u6587\u5BF9\u9F50").addDropdown((dropdown) => {
+    new import_obsidian11.Setting(containerEl).setName("\u6B63\u6587\u5BF9\u9F50").addDropdown((dropdown) => {
       dropdown.addOption("start", "\u8DDF\u968F\u4E66\u7C4D");
       dropdown.addOption("justify", "\u4E24\u7AEF\u5BF9\u9F50");
       dropdown.setValue(profile.textAlign).onChange(async (value) => {
         await this.updateEpubProfile({ textAlign: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u9605\u8BFB\u4E3B\u9898").setDesc("EPUB \u9605\u8BFB\u533A\u80CC\u666F\u4E0E\u6587\u5B57\u914D\u8272\u3002").addDropdown((dropdown) => {
+    new import_obsidian11.Setting(containerEl).setName("\u9605\u8BFB\u4E3B\u9898").setDesc("EPUB \u9605\u8BFB\u533A\u80CC\u666F\u4E0E\u6587\u5B57\u914D\u8272\u3002").addDropdown((dropdown) => {
       for (const theme of EPUB_READING_THEMES) {
         dropdown.addOption(theme.id, theme.label);
       }
@@ -10236,26 +10456,26 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
         await this.updateEpubProfile({ theme: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u7535\u5B50\u58A8\u6C34\u6A21\u5F0F").setDesc("EPUB \u4F7F\u7528\u7EAF\u9ED1\u767D\u3001\u9AD8\u5BF9\u6BD4\u3001\u65E0\u52A8\u753B\u548C\u65E0\u9634\u5F71\u754C\u9762\uFF1B\u4E0D\u6539\u53D8 Obsidian \u5168\u5C40\u4E3B\u9898\u3002").addToggle((toggle) => {
+    new import_obsidian11.Setting(containerEl).setName("\u7535\u5B50\u58A8\u6C34\u6A21\u5F0F").setDesc("EPUB \u4F7F\u7528\u7EAF\u9ED1\u767D\u3001\u9AD8\u5BF9\u6BD4\u3001\u65E0\u52A8\u753B\u548C\u65E0\u9634\u5F71\u754C\u9762\uFF1B\u4E0D\u6539\u53D8 Obsidian \u5168\u5C40\u4E3B\u9898\u3002").addToggle((toggle) => {
       toggle.setValue(profile.einkMode === true).onChange(async (value) => {
         await this.updateEpubProfile({ einkMode: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u7FFB\u9875\u6A21\u5F0F").setDesc("\u7FFB\u9875\u4E3A\u5206\u9875\u5E03\u5C40\uFF1B\u6EDA\u52A8\u4E3A\u8FDE\u7EED\u6EDA\u52A8\u9605\u8BFB\u3002").addDropdown((dropdown) => {
+    new import_obsidian11.Setting(containerEl).setName("\u7FFB\u9875\u6A21\u5F0F").setDesc("\u7FFB\u9875\u4E3A\u5206\u9875\u5E03\u5C40\uFF1B\u6EDA\u52A8\u4E3A\u8FDE\u7EED\u6EDA\u52A8\u9605\u8BFB\u3002").addDropdown((dropdown) => {
       dropdown.addOption("paginated", "\u7FFB\u9875");
       dropdown.addOption("scrolled", "\u6EDA\u52A8");
       dropdown.setValue(profile.flow).onChange(async (value) => {
         await this.updateEpubProfile({ flow: value });
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u6062\u590D\u5F53\u524D\u8BBE\u5907\u6392\u7248").setDesc("\u5220\u9664\u5F53\u524D\u8BBE\u5907\u7684\u672C\u673A\u8986\u76D6\u503C\uFF0C\u56DE\u5230\u540C\u6B65\u9ED8\u8BA4\u6392\u7248\u3002").addButton((button) => {
+    new import_obsidian11.Setting(containerEl).setName("\u6062\u590D\u5F53\u524D\u8BBE\u5907\u6392\u7248").setDesc("\u5220\u9664\u5F53\u524D\u8BBE\u5907\u7684\u672C\u673A\u8986\u76D6\u503C\uFF0C\u56DE\u5230\u540C\u6B65\u9ED8\u8BA4\u6392\u7248\u3002").addButton((button) => {
       button.setButtonText("\u6062\u590D\u9ED8\u8BA4").onClick(async () => {
         await this.plugin.resetEpubReadingProfile();
-        new import_obsidian9.Notice("\u5DF2\u6062\u590D\u5F53\u524D\u8BBE\u5907\u7684 EPUB \u9ED8\u8BA4\u6392\u7248");
+        new import_obsidian11.Notice("\u5DF2\u6062\u590D\u5F53\u524D\u8BBE\u5907\u7684 EPUB \u9ED8\u8BA4\u6392\u7248");
         this.display();
       });
     });
-    new import_obsidian9.Setting(containerEl).setName("\u9AD8\u4EAE\u6837\u5F0F").setDesc("EPUB \u6587\u672C\u6807\u6CE8\u7684\u9ED8\u8BA4\u5448\u73B0\u6837\u5F0F\u3002").addDropdown((dropdown) => {
+    new import_obsidian11.Setting(containerEl).setName("\u9AD8\u4EAE\u6837\u5F0F").setDesc("EPUB \u6587\u672C\u6807\u6CE8\u7684\u9ED8\u8BA4\u5448\u73B0\u6837\u5F0F\u3002").addDropdown((dropdown) => {
       for (const style2 of EPUB_HIGHLIGHT_STYLES) {
         dropdown.addOption(style2.id, style2.label);
       }
@@ -10267,8 +10487,8 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
   }
   renderPdfSettings() {
     const { containerEl } = this;
-    new import_obsidian9.Setting(containerEl).setName("PDF \u9605\u8BFB").setHeading();
-    new import_obsidian9.Setting(containerEl).setName("\u8BB0\u5F55 PDF \u9605\u8BFB\u8FDB\u5EA6").setDesc("\u4FDD\u5B58\u5F53\u524D\u9875\u548C\u9605\u8BFB\u8FDB\u5EA6\uFF1B\u5173\u95ED\u540E\u4E0D\u4F1A\u5220\u9664\u5DF2\u6709\u8FDB\u5EA6\u3002").addToggle((toggle) => {
+    new import_obsidian11.Setting(containerEl).setName("PDF \u9605\u8BFB").setHeading();
+    new import_obsidian11.Setting(containerEl).setName("\u8BB0\u5F55 PDF \u9605\u8BFB\u8FDB\u5EA6").setDesc("\u4FDD\u5B58\u5F53\u524D\u9875\u548C\u9605\u8BFB\u8FDB\u5EA6\uFF1B\u5173\u95ED\u540E\u4E0D\u4F1A\u5220\u9664\u5DF2\u6709\u8FDB\u5EA6\u3002").addToggle((toggle) => {
       toggle.setValue(this.plugin.settings.pdfProgressTracking).onChange(async (value) => {
         this.plugin.settings.pdfProgressTracking = value;
         await this.plugin.saveSettings();
@@ -10296,14 +10516,14 @@ var AnnotationSettingsTab = class extends import_obsidian9.PluginSettingTab {
     }
   }
 };
-var VaultFolderSuggest = class extends import_obsidian9.AbstractInputSuggest {
+var VaultFolderSuggest = class extends import_obsidian11.AbstractInputSuggest {
   constructor(app, input) {
     super(app, input);
     this.input = input;
   }
   getSuggestions(query) {
     const needle = query.trim().toLocaleLowerCase();
-    return this.app.vault.getAllLoadedFiles().filter((file) => file instanceof import_obsidian9.TFolder && Boolean(file.path) && file.path.toLocaleLowerCase().includes(needle)).slice(0, 30);
+    return this.app.vault.getAllLoadedFiles().filter((file) => file instanceof import_obsidian11.TFolder && Boolean(file.path) && file.path.toLocaleLowerCase().includes(needle)).slice(0, 30);
   }
   renderSuggestion(folder, el) {
     el.setText(folder.path);
@@ -10316,7 +10536,7 @@ var VaultFolderSuggest = class extends import_obsidian9.AbstractInputSuggest {
 };
 
 // src/storage/annotationStore.ts
-var import_obsidian10 = require("obsidian");
+var import_obsidian12 = require("obsidian");
 
 // src/storage/documentMerge.ts
 var ARRAY_FIELDS = [
@@ -10425,8 +10645,8 @@ function cloneDocument(document2) {
 
 // src/storage/annotationStore.ts
 var STORE_DIR = ".obsidian-annotations";
-var INDEX_PATH = (0, import_obsidian10.normalizePath)(`${STORE_DIR}/index.json`);
-var INDEX_BACKUP_PATH = (0, import_obsidian10.normalizePath)(`${INDEX_PATH}.bak`);
+var INDEX_PATH = (0, import_obsidian12.normalizePath)(`${STORE_DIR}/index.json`);
+var INDEX_BACKUP_PATH = (0, import_obsidian12.normalizePath)(`${INDEX_PATH}.bak`);
 var MAX_LEGACY_SIDECAR_NAME_LENGTH = 180;
 var MAX_COMPACT_SIDECAR_PREFIX_LENGTH = 96;
 var EXPORT_MARKER = /^<!-- yh-inklight:export:v1 ([a-f0-9]{64}) ([a-f0-9]{64})( custom)? -->\r?\n/;
@@ -10480,10 +10700,10 @@ var AnnotationStore = class {
         await this.backupRawFile(INDEX_PATH, INDEX_BACKUP_PATH);
         this.index = await this.rebuildIndex();
         await this.writeIndex(this.index);
-        new import_obsidian10.Notice("\u58A8\u5149\u6279\u6CE8\u7D22\u5F15\u5DF2\u635F\u574F\uFF0C\u5DF2\u5907\u4EFD\u5E76\u4ECE sidecar \u91CD\u5EFA\u3002\n\u8BF7\u68C0\u67E5 .obsidian-annotations/index.json.bak\u3002", 8e3);
+        new import_obsidian12.Notice("\u58A8\u5149\u6279\u6CE8\u7D22\u5F15\u5DF2\u635F\u574F\uFF0C\u5DF2\u5907\u4EFD\u5E76\u4ECE sidecar \u91CD\u5EFA\u3002\n\u8BF7\u68C0\u67E5 .obsidian-annotations/index.json.bak\u3002", 8e3);
       } catch (rebuildError) {
         this.index = EMPTY_INDEX;
-        new import_obsidian10.Notice("\u58A8\u5149\u6279\u6CE8\u7D22\u5F15\u635F\u574F\uFF0C\u5907\u4EFD\u6216\u91CD\u5EFA\u5931\u8D25\uFF1B\u5DF2\u505C\u6B62\u7D22\u5F15\u5199\u5165\u4EE5\u4FDD\u62A4 sidecar\u3002", 1e4);
+        new import_obsidian12.Notice("\u58A8\u5149\u6279\u6CE8\u7D22\u5F15\u635F\u574F\uFF0C\u5907\u4EFD\u6216\u91CD\u5EFA\u5931\u8D25\uFF1B\u5DF2\u505C\u6B62\u7D22\u5F15\u5199\u5165\u4EE5\u4FDD\u62A4 sidecar\u3002", 1e4);
         console.error("yh-inklight: failed to rebuild annotation index", error, rebuildError);
       }
     }
@@ -10497,12 +10717,66 @@ var AnnotationStore = class {
     if (!await this.app.vault.adapter.exists(this.toSidecarPath(file.path))) return null;
     return this.getDocument(file);
   }
+  // Diagnostics deliberately bypass getDocument, which may hash an unopened book.
+  async *inspectAnnotations(signal, loaded) {
+    if (signal.aborted || !await this.app.vault.adapter.exists(INDEX_PATH)) return;
+    const index = await this.readExistingJson(INDEX_PATH);
+    if (!isAnnotationIndex(index)) throw new Error("\u7D22\u5F15\u683C\u5F0F\u5F02\u5E38");
+    const paths = Object.keys(index.files);
+    for (let i3 = 0; i3 < paths.length; i3++) {
+      if (signal.aborted) return;
+      const path = paths[i3];
+      const issues = [];
+      const exists = this.app.vault.getAbstractFileByPath(path) instanceof import_obsidian12.TFile;
+      if (!exists) issues.push({ reason: "\u6765\u6E90\u7F3A\u5931", excerpt: "\u8BF7\u6838\u5BF9\u6765\u6E90\u6587\u4EF6\u8DEF\u5F84" });
+      try {
+        const raw = await this.readExistingJson(this.toSidecarPath(path));
+        if (raw.filePath !== path) throw new Error("\u6765\u6E90\u4E0D\u5339\u914D");
+        const doc = this.normalizeDocument(raw, path);
+        const marks = [
+          ...doc.highlights,
+          ...doc.comments,
+          ...doc.pdfHighlights,
+          ...doc.pdfComments,
+          ...doc.epubHighlights,
+          ...doc.epubComments
+        ];
+        for (const mark of marks) {
+          if (mark.orphaned) issues.push({ reason: "\u5DF2\u6807\u8BB0\u5931\u8054", id: mark.id, excerpt: mark.anchor.selectedText.slice(0, 160) });
+        }
+        if (exists && marks.some((m3) => !m3.orphaned)) {
+          issues.push({
+            reason: loaded.has(path) ? "\u951A\u70B9\u5C1A\u672A\u9A8C\u8BC1" : "\u6765\u6E90\u6682\u672A\u52A0\u8F7D",
+            excerpt: "\u672A\u91CD\u65B0\u6838\u5BF9\u6B63\u6587 \xB7 " + marks.filter((m3) => !m3.orphaned).length + " \u6761"
+          });
+        }
+        const notePath = doc.readingNoteBinding?.notePath;
+        if (notePath && !signal.aborted) {
+          const note = this.app.vault.getAbstractFileByPath(notePath);
+          if (!(note instanceof import_obsidian12.TFile) || note.extension !== "md") {
+            issues.push({ reason: "\u7ED1\u5B9A\u7B14\u8BB0\u7F3A\u5931", excerpt: notePath });
+          } else {
+            try {
+              assertReadingNoteIdentity(await this.app.vault.read(note), path);
+            } catch {
+              issues.push({ reason: "\u7B14\u8BB0\u6765\u6E90\u6216\u53D7\u7BA1\u533A\u5F02\u5E38", excerpt: notePath });
+            }
+          }
+        }
+      } catch {
+        issues.push({ reason: "\u6279\u6CE8\u6587\u4EF6\u7F3A\u5931\u6216\u5F02\u5E38", excerpt: "\u68C0\u67E5 sidecar \u548C\u5907\u4EFD" });
+      }
+      if (signal.aborted) return;
+      yield { path, issues, completed: i3 + 1, total: paths.length };
+      if ((i3 + 1) % 10 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
   async getIndexedDocuments() {
     const documents = [];
     const filePaths = Object.keys(this.index.files).sort((left, right) => left.localeCompare(right));
     for (const filePath of filePaths) {
       const file = this.app.vault.getAbstractFileByPath(filePath);
-      if (!(file instanceof import_obsidian10.TFile)) {
+      if (!(file instanceof import_obsidian12.TFile)) {
         continue;
       }
       documents.push(await this.getDocument(file));
@@ -10523,10 +10797,42 @@ var AnnotationStore = class {
   async getFreshDocument(file) {
     return this.readDocumentFromDisk(file);
   }
+  async repairAnchors(file, change, source, valid) {
+    await this.enqueueDocument(change.path, async () => {
+      const vault = this.app.vault;
+      const adapter = vault.adapter;
+      const path = this.toSidecarPath(change.path);
+      const check = () => {
+        if (file.extension !== "md" || file.path !== change.path || vault.getAbstractFileByPath(change.path) !== file || !valid())
+          throw new Error("\u6765\u6E90\u6216\u7F16\u8F91\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u64CD\u4F5C\u5DF2\u505C\u6B62");
+      };
+      check();
+      const raw = await adapter.read(path);
+      const disk = JSON.parse(raw);
+      const next = applyRepair(disk, change);
+      if ((await vault.read(file)).replace(/\r\n?/g, "\n") !== source) throw new Error("\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u4FDD\u5B58\u540E\u91CD\u8BD5");
+      check();
+      const backup = this.toBackupPath(path);
+      await adapter.write(backup, raw);
+      if (await adapter.read(backup) !== raw) throw new Error("\u5907\u4EFD\u6821\u9A8C\u5931\u8D25");
+      const mtime = file.stat.mtime;
+      if ((await vault.read(file)).replace(/\r\n?/g, "\n") !== source) throw new Error("\u539F\u6587\u5DF2\u53D8\u5316");
+      const content = JSON.stringify(next, null, 2);
+      await adapter.process(path, (latest) => {
+        check();
+        if (latest !== raw || file.stat.mtime !== mtime) throw new Error("\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
+        return content;
+      });
+      this.documents.delete(this.toCacheKey(file.path));
+      this.changeVersion++;
+      if (await adapter.read(path) !== content) throw new Error("\u5199\u5165\u540E\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5");
+      this.documents.set(this.toCacheKey(file.path), this.normalizeDocument(next, file.path));
+    });
+  }
   async saveDocument(document2) {
     await this.enqueueDocument(document2.filePath, async () => {
       const file = this.app.vault.getAbstractFileByPath(this.normalizeVaultPath(document2.filePath));
-      if (!(file instanceof import_obsidian10.TFile)) {
+      if (!(file instanceof import_obsidian12.TFile)) {
         await this.persistDocument(document2);
         return;
       }
@@ -10557,7 +10863,7 @@ var AnnotationStore = class {
   }
   async findAnnotationTarget(filePath, annotationId) {
     const file = this.app.vault.getAbstractFileByPath(this.normalizeVaultPath(filePath));
-    if (!(file instanceof import_obsidian10.TFile)) {
+    if (!(file instanceof import_obsidian12.TFile)) {
       return null;
     }
     return this.findTargetInDocument(file.path, await this.getDocument(file), annotationId);
@@ -10566,7 +10872,7 @@ var AnnotationStore = class {
     const results = [];
     for (const filePath of Object.keys(this.index.files)) {
       const file = this.app.vault.getAbstractFileByPath(filePath);
-      if (!(file instanceof import_obsidian10.TFile)) {
+      if (!(file instanceof import_obsidian12.TFile)) {
         continue;
       }
       const target = this.findTargetInDocument(file.path, await this.getDocument(file), annotationId);
@@ -10600,7 +10906,7 @@ var AnnotationStore = class {
         this.index = nextIndex;
       });
     } catch (error) {
-      new import_obsidian10.Notice(`\u58A8\u5149\u6279\u6CE8\u672A\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\uFF1A${sidecarPath}`);
+      new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u672A\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\uFF1A${sidecarPath}`);
       throw new AnnotationStoreWriteError(sidecarPath, error);
     }
     this.documents.set(this.toCacheKey(normalized.filePath), normalized);
@@ -10740,10 +11046,10 @@ var AnnotationStore = class {
       `\u300A${oldBase.split(/[\\/]/).pop()}\u300B\u6458\u5F55.md`
     ];
     for (const candidate of candidates) {
-      const candidatePath = (0, import_obsidian10.normalizePath)(`${oldParent}/${candidate}`);
+      const candidatePath = (0, import_obsidian12.normalizePath)(`${oldParent}/${candidate}`);
       if (candidatePath === readingNotePath2) continue;
       const excerptFile = this.app.vault.getAbstractFileByPath(candidatePath);
-      if (!(excerptFile instanceof import_obsidian10.TFile)) {
+      if (!(excerptFile instanceof import_obsidian12.TFile)) {
         continue;
       }
       try {
@@ -10758,7 +11064,7 @@ var AnnotationStore = class {
         const updatedBody = body.split(oldPath).join(newPath).split(encodeURIComponent(oldPath)).join(encodeURIComponent(newPath));
         const updated = marker ? await this.markExport(await this.exportKey(newPath, "summary"), updatedBody) : updatedBody;
         const newName = candidate.replace(oldBase.split(/[\\/]/).pop(), newBase.split(/[\\/]/).pop());
-        const targetPath = (0, import_obsidian10.normalizePath)(`${newParent}/${newName}`);
+        const targetPath = (0, import_obsidian12.normalizePath)(`${newParent}/${newName}`);
         await this.app.vault.process(excerptFile, (latest) => {
           if (latest !== content) throw new Error("Export changed during source migration");
           return updated;
@@ -10885,7 +11191,7 @@ ${body}`;
     const content = await this.markExport(key, body, Boolean(custom));
     for (let number = 1; number <= 1e3; number++) {
       const filename = `${name}${number === 1 ? "" : ` (${number})`}.md`;
-      const path = destination && destination !== "/" ? (0, import_obsidian10.normalizePath)(`${destination}/${filename}`) : filename;
+      const path = destination && destination !== "/" ? (0, import_obsidian12.normalizePath)(`${destination}/${filename}`) : filename;
       const existing = this.app.vault.getAbstractFileByPath(path);
       if (!existing) {
         if (await this.app.vault.adapter.exists(path)) continue;
@@ -10897,7 +11203,7 @@ ${body}`;
           throw error;
         }
       }
-      if (snapshotGuard || !(existing instanceof import_obsidian10.TFile)) continue;
+      if (snapshotGuard || !(existing instanceof import_obsidian12.TFile)) continue;
       const previous = await this.app.vault.read(existing);
       const marker = EXPORT_MARKER.exec(previous);
       if (!marker || marker[1] !== key || marker[2] !== await this.hashExportBody(previous.slice(marker[0].length))) continue;
@@ -10915,18 +11221,18 @@ ${body}`;
     for (const part of path.split("/")) {
       current = current ? `${current}/${part}` : part;
       const existing = this.app.vault.getAbstractFileByPath(current);
-      if (existing instanceof import_obsidian10.TFolder) continue;
+      if (existing instanceof import_obsidian12.TFolder) continue;
       if (existing || await this.app.vault.adapter.exists(current)) throw new Error(`\u6279\u6CE8\u5BFC\u51FA\u76EE\u5F55\u4E0D\u53EF\u7528\uFF1A${current}`);
       try {
         await this.app.vault.createFolder(current);
       } catch (error) {
-        if (!(this.app.vault.getAbstractFileByPath(current) instanceof import_obsidian10.TFolder)) throw error;
+        if (!(this.app.vault.getAbstractFileByPath(current) instanceof import_obsidian12.TFolder)) throw error;
       }
     }
   }
   async testWriteAccess() {
     await this.ensureStoreDir();
-    const testPath = (0, import_obsidian10.normalizePath)(`${STORE_DIR}/.write-test.json`);
+    const testPath = (0, import_obsidian12.normalizePath)(`${STORE_DIR}/.write-test.json`);
     const payload = JSON.stringify({ ok: true, timestamp: (/* @__PURE__ */ new Date()).toISOString() }, null, 2);
     try {
       await this.app.vault.adapter.write(testPath, payload);
@@ -10937,7 +11243,7 @@ ${body}`;
       await this.deleteIfExists(testPath);
       return testPath;
     } catch (error) {
-      new import_obsidian10.Notice(`\u58A8\u5149\u6279\u6CE8\u5B58\u50A8\u6D4B\u8BD5\u5931\u8D25\uFF1A${testPath}`);
+      new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u5B58\u50A8\u6D4B\u8BD5\u5931\u8D25\uFF1A${testPath}`);
       throw new AnnotationStoreWriteError(testPath, error);
     }
   }
@@ -10958,14 +11264,14 @@ ${body}`;
   }
   toLegacySidecarPath(filePath) {
     const safeName = this.normalizeVaultPath(filePath).toLowerCase().split(/[\\/]/).map((part) => encodeURIComponent(part)).join("__");
-    return (0, import_obsidian10.normalizePath)(`${STORE_DIR}/${safeName}.json`);
+    return (0, import_obsidian12.normalizePath)(`${STORE_DIR}/${safeName}.json`);
   }
   toCompactSidecarPath(filePath) {
     const normalizedPath = this.normalizeVaultPath(filePath).toLowerCase();
     const fileName = normalizedPath.split(/[\\/]/).pop() ?? "annotation";
     const encodedName = encodeURIComponent(fileName).replace(/%/g, "_").replace(/[^a-z0-9._-]/g, "_");
     const prefix = encodedName.slice(0, MAX_COMPACT_SIDECAR_PREFIX_LENGTH).replace(/[._-]+$/g, "") || "annotation";
-    return (0, import_obsidian10.normalizePath)(`${STORE_DIR}/${prefix}--${hashPath2(normalizedPath)}.json`);
+    return (0, import_obsidian12.normalizePath)(`${STORE_DIR}/${prefix}--${hashPath2(normalizedPath)}.json`);
   }
   async createEmptyDocument(file) {
     return {
@@ -11019,7 +11325,7 @@ ${body}`;
     await this.ensureDir(STORE_DIR);
   }
   async ensureDir(path) {
-    const normalizedPath = (0, import_obsidian10.normalizePath)(path);
+    const normalizedPath = (0, import_obsidian12.normalizePath)(path);
     if (!await this.app.vault.adapter.exists(normalizedPath)) {
       await this.app.vault.adapter.mkdir(normalizedPath);
     }
@@ -11035,14 +11341,14 @@ ${body}`;
     }
   }
   async readJson(path, fallback) {
-    const normalizedPath = (0, import_obsidian10.normalizePath)(path);
+    const normalizedPath = (0, import_obsidian12.normalizePath)(path);
     if (!await this.app.vault.adapter.exists(normalizedPath)) {
       return fallback;
     }
     try {
       return JSON.parse(await this.app.vault.adapter.read(normalizedPath));
     } catch (error) {
-      new import_obsidian10.Notice(`\u58A8\u5149\u6279\u6CE8\u65E0\u6CD5\u8BFB\u53D6 ${normalizedPath}\uFF0C\u5DF2\u505C\u6B62\u5199\u5165\u4EE5\u4FDD\u62A4\u6279\u6CE8\u6570\u636E\u3002`);
+      new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u65E0\u6CD5\u8BFB\u53D6 ${normalizedPath}\uFF0C\u5DF2\u505C\u6B62\u5199\u5165\u4EE5\u4FDD\u62A4\u6279\u6CE8\u6570\u636E\u3002`);
       throw new AnnotationStoreReadError(normalizedPath, error);
     }
   }
@@ -11058,22 +11364,22 @@ ${body}`;
     return this.normalizeDocument(document2, file.path);
   }
   toBackupPath(path) {
-    return (0, import_obsidian10.normalizePath)(`${path}.bak`);
+    return (0, import_obsidian12.normalizePath)(`${path}.bak`);
   }
   async backupExistingJson(path, backupPath) {
-    const normalizedPath = (0, import_obsidian10.normalizePath)(path);
+    const normalizedPath = (0, import_obsidian12.normalizePath)(path);
     const raw = await this.app.vault.adapter.read(normalizedPath);
     JSON.parse(raw);
-    await this.app.vault.adapter.write((0, import_obsidian10.normalizePath)(backupPath), raw);
+    await this.app.vault.adapter.write((0, import_obsidian12.normalizePath)(backupPath), raw);
   }
   async backupRawFile(path, backupPath) {
-    const raw = await this.app.vault.adapter.read((0, import_obsidian10.normalizePath)(path));
-    await this.app.vault.adapter.write((0, import_obsidian10.normalizePath)(backupPath), raw);
+    const raw = await this.app.vault.adapter.read((0, import_obsidian12.normalizePath)(path));
+    await this.app.vault.adapter.write((0, import_obsidian12.normalizePath)(backupPath), raw);
   }
   async rebuildIndex() {
     const listing = await this.app.vault.adapter.list(STORE_DIR);
     const files = {};
-    const sidecarPaths = listing.files.map((path) => (0, import_obsidian10.normalizePath)(path)).filter((path) => path.endsWith(".json") && path !== INDEX_PATH && path !== INDEX_BACKUP_PATH && !path.endsWith(".bak"));
+    const sidecarPaths = listing.files.map((path) => (0, import_obsidian12.normalizePath)(path)).filter((path) => path.endsWith(".json") && path !== INDEX_PATH && path !== INDEX_BACKUP_PATH && !path.endsWith(".bak"));
     for (const sidecarPath of sidecarPaths) {
       try {
         const document2 = await this.readJson(sidecarPath, null);
@@ -11082,25 +11388,25 @@ ${body}`;
         }
         const normalized = this.normalizeDocument(document2, document2.filePath);
         const sourceFile = this.app.vault.getAbstractFileByPath(normalized.filePath);
-        if (sourceFile instanceof import_obsidian10.TFile) {
+        if (sourceFile instanceof import_obsidian12.TFile) {
           files[normalized.filePath] = this.toIndexEntry(normalized, sidecarPath);
         }
       } catch (error) {
-        new import_obsidian10.Notice(`\u58A8\u5149\u6279\u6CE8\u8DF3\u8FC7\u635F\u574F sidecar\uFF1A${sidecarPath}`);
+        new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u8DF3\u8FC7\u635F\u574F sidecar\uFF1A${sidecarPath}`);
         console.warn("yh-inklight: skipped invalid sidecar while rebuilding index", sidecarPath, error);
       }
     }
     return { version: EMPTY_INDEX.version, files };
   }
   async readExistingJson(path) {
-    const normalizedPath = (0, import_obsidian10.normalizePath)(path);
+    const normalizedPath = (0, import_obsidian12.normalizePath)(path);
     if (!await this.app.vault.adapter.exists(normalizedPath)) {
       throw new Error(`Expected JSON file does not exist: ${normalizedPath}`);
     }
     return JSON.parse(await this.app.vault.adapter.read(normalizedPath));
   }
   async deleteIfExists(path) {
-    const normalizedPath = (0, import_obsidian10.normalizePath)(path);
+    const normalizedPath = (0, import_obsidian12.normalizePath)(path);
     if (await this.app.vault.adapter.exists(normalizedPath)) {
       await this.app.vault.adapter.remove(normalizedPath);
     }
@@ -11136,7 +11442,7 @@ ${body}`;
     return epub ? { filePath, id: annotationId, mode: "epub", anchor: epub.anchor } : null;
   }
   normalizeVaultPath(filePath) {
-    return (0, import_obsidian10.normalizePath)(filePath);
+    return (0, import_obsidian12.normalizePath)(filePath);
   }
   toCacheKey(filePath) {
     return this.normalizeVaultPath(filePath).toLowerCase();
@@ -11369,7 +11675,7 @@ function entrySource(entry) {
 }
 
 // src/views/annotationPopover.ts
-var import_obsidian11 = require("obsidian");
+var import_obsidian13 = require("obsidian");
 var AnnotationPopover = class {
   constructor(options) {
     this.options = options;
@@ -11389,7 +11695,7 @@ var AnnotationPopover = class {
       cls: "yh-icon-button",
       attr: { type: "button", title: "\u5173\u95ED\u6279\u6CE8\u5F39\u5C42" }
     });
-    (0, import_obsidian11.setIcon)(close, "x");
+    (0, import_obsidian13.setIcon)(close, "x");
     close.addEventListener("click", () => this.hide());
     const list = this.element.createDiv({ cls: "yh-popover-list" });
     for (const item of options.items) {
@@ -11429,7 +11735,7 @@ var AnnotationPopover = class {
       return;
     }
     const body = card.createDiv({ cls: "yh-popover-body" });
-    import_obsidian11.MarkdownRenderer.render(this.options.app, item.content, body, sourcePath, this.options.component);
+    import_obsidian13.MarkdownRenderer.render(this.options.app, item.content, body, sourcePath, this.options.component);
   }
   place(rect) {
     const width = Math.min(320, window.innerWidth - 24);
@@ -11446,7 +11752,7 @@ function clamp(value, min, max) {
 }
 
 // src/views/sidebarView.ts
-var import_obsidian12 = require("obsidian");
+var import_obsidian14 = require("obsidian");
 
 // src/views/readingPanelSwitch.ts
 function renderReadingPanelSwitch(parent, current, openOther) {
@@ -11470,14 +11776,16 @@ function formatTime(value) {
 var ANNOTATION_SIDEBAR_VIEW = "yh-inklight-sidebar";
 var ALL_TAGS_FILTER = "__all__";
 var UNTAGGED_FILTER = "__untagged__";
-var AnnotationSidebarView = class extends import_obsidian12.ItemView {
+var AnnotationSidebarView = class extends import_obsidian14.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    this.filtersOpen = !import_obsidian12.Platform.isMobile;
+    this.filtersOpen = !import_obsidian14.Platform.isMobile;
     this.annotationScope = "current";
     this.query = "";
     this.color = "all";
+    this.chapter = "";
+    this.chapterKeys = /* @__PURE__ */ new Map();
     this.type = "all";
     this.tag = ALL_TAGS_FILTER;
     this.sort = "document";
@@ -11504,7 +11812,10 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
   }
   setSourceFile(file) {
     if (file && (file.extension === "md" || isReadingNoteSource(file))) {
-      if (this.sourcePath !== file.path) this.page = 0;
+      if (this.sourcePath !== file.path) {
+        this.page = 0;
+        this.chapter = "";
+      }
       this.sourcePath = file.path;
     }
   }
@@ -11512,7 +11823,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     this.closed = false;
     this.containerEl.addClass("yh-sidebar");
     const viewport = this.containerEl.ownerDocument.defaultView?.visualViewport;
-    if (import_obsidian12.Platform.isMobile && viewport) {
+    if (import_obsidian14.Platform.isMobile && viewport) {
       const resize = () => this.syncViewport();
       viewport.addEventListener("resize", resize);
       viewport.addEventListener("scroll", resize);
@@ -11548,7 +11859,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     }
   }
   syncViewport() {
-    if (this.closed || !import_obsidian12.Platform.isMobile) return;
+    if (this.closed || !import_obsidian14.Platform.isMobile) return;
     const root = this.containerEl.children[1] ?? this.containerEl;
     const viewport = root.ownerDocument.defaultView?.visualViewport;
     if (!viewport) return;
@@ -11560,7 +11871,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     const active = this.app.workspace.getActiveFile();
     this.setSourceFile(active);
     const file = this.sourcePath ? this.app.vault.getAbstractFileByPath(this.sourcePath) : null;
-    return file instanceof import_obsidian12.TFile ? file : null;
+    return file instanceof import_obsidian14.TFile ? file : null;
   }
   async loadCards(file) {
     const key = `${this.plugin.store.version}:${this.annotationScope}:${file?.path ?? ""}`;
@@ -11569,6 +11880,11 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     const result = { key, documents, cards: documents.flatMap((document2) => this.buildCards(document2)) };
     if (!this.closed && key === `${this.plugin.store.version}:${this.annotationScope}:${this.sourceFile()?.path ?? ""}`) this.cardCache = result;
     return result;
+  }
+  refreshChapterReview(path) {
+    if (this.sourcePath === path && this.annotationScope === "current" && path.toLowerCase().endsWith(".epub")) {
+      this.requestRender();
+    }
   }
   requestRender() {
     if (this.closed) return;
@@ -11611,7 +11927,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
     const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
     const scopeLabel = this.annotationScope === "all" ? `${documents.length} \u4E2A\u6587\u4EF6` : "\u5F53\u524D\u6587\u4EF6";
-    container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} \xB7 ${highlightCount} \u9AD8\u4EAE \xB7 ${noteCount} \u7B14\u8BB0 \xB7 \u7B5B\u9009 ${cards.length}` });
+    container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} \xB7 ${highlightCount} \u9AD8\u4EAE \xB7 ${noteCount} \u7B14\u8BB0 \xB7 ${this.chapter ? "\u7AE0\u8282\u5185 " : "\u7B5B\u9009 "}${cards.length}` });
     const list = container.createDiv({ cls: "yh-ov-list" });
     this.renderPage(list, cards);
     this.renderExportFooter(container, this.annotationScope === "current" ? file : null);
@@ -11643,6 +11959,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     if (this.closed || token !== this.renderToken || this.sourceFile()?.path !== file?.path) return;
     const tagSelect = root.querySelector(".yh-ov-tag-filter");
     if (tagSelect) this.updateTagOptions(tagSelect, rawCards);
+    this.updateChapterOptions(root, rawCards);
     const cards = this.filterCards(rawCards);
     const scrollTop = list.scrollTop;
     this.renderPage(list, cards);
@@ -11652,12 +11969,12 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
       const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
       const scopeLabel = this.annotationScope === "all" ? `${documents.length} \u4E2A\u6587\u4EF6` : "\u5F53\u524D\u6587\u4EF6";
-      countEl.textContent = `${scopeLabel} \xB7 ${highlightCount} \u9AD8\u4EAE \xB7 ${noteCount} \u7B14\u8BB0 \xB7 \u7B5B\u9009 ${cards.length}`;
+      countEl.textContent = `${scopeLabel} \xB7 ${highlightCount} \u9AD8\u4EAE \xB7 ${noteCount} \u7B14\u8BB0 \xB7 ${this.chapter ? "\u7AE0\u8282\u5185 " : "\u7B5B\u9009 "}${cards.length}`;
     }
   }
   renderPage(list, cards) {
     if (this.cardComponent) this.removeChild(this.cardComponent);
-    this.cardComponent = this.addChild(new import_obsidian12.Component());
+    this.cardComponent = this.addChild(new import_obsidian14.Component());
     this.page = Math.min(this.page, Math.max(0, Math.ceil(cards.length / this.pageSize) - 1));
     list.empty();
     for (const card of cards.slice(this.page * this.pageSize, (this.page + 1) * this.pageSize)) this.renderCard(list, card);
@@ -11671,11 +11988,11 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     pager.empty();
     pager.hidden = cards.length <= this.pageSize;
     const previous = pager.createEl("button", { cls: "yh-icon-btn", attr: { type: "button", title: "\u4E0A\u4E00\u9875\u6279\u6CE8", "aria-label": "\u4E0A\u4E00\u9875\u6279\u6CE8" } });
-    (0, import_obsidian12.setIcon)(previous, "chevron-left");
+    (0, import_obsidian14.setIcon)(previous, "chevron-left");
     previous.disabled = this.page === 0;
     pager.createSpan({ text: `${cards.length ? this.page * this.pageSize + 1 : 0}\u2013${Math.min(cards.length, (this.page + 1) * this.pageSize)} / ${cards.length}`, attr: { "aria-live": "polite" } });
     const next = pager.createEl("button", { cls: "yh-icon-btn", attr: { type: "button", title: "\u4E0B\u4E00\u9875\u6279\u6CE8", "aria-label": "\u4E0B\u4E00\u9875\u6279\u6CE8" } });
-    (0, import_obsidian12.setIcon)(next, "chevron-right");
+    (0, import_obsidian14.setIcon)(next, "chevron-right");
     next.disabled = (this.page + 1) * this.pageSize >= cards.length;
     previous.onclick = () => {
       this.page--;
@@ -11839,9 +12156,9 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
         cls: "yh-icon-btn",
         attr: { type: "button", title: "\u5F53\u524D\u6587\u4EF6", "aria-label": "\u5F53\u524D\u6587\u4EF6\u83DC\u5355" }
       });
-      (0, import_obsidian12.setIcon)(fileMenu, "more-vertical");
+      (0, import_obsidian14.setIcon)(fileMenu, "more-vertical");
       fileMenu.addEventListener("click", (event) => {
-        const menu = new import_obsidian12.Menu();
+        const menu = new import_obsidian14.Menu();
         menu.addItem((item) => item.setTitle("\u6253\u5F00\u5F53\u524D\u9605\u8BFB\u7B14\u8BB0").setIcon("notebook-pen").onClick(() => {
           void this.plugin.openCurrentReadingNote(file);
         }));
@@ -11855,15 +12172,15 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       cls: "yh-icon-btn yh-ov-refresh",
       attr: { type: "button", title: "Refresh", "aria-label": "Refresh annotations" }
     });
-    (0, import_obsidian12.setIcon)(refresh, "refresh-cw");
+    (0, import_obsidian14.setIcon)(refresh, "refresh-cw");
     refresh.addEventListener("click", () => this.requestRender());
     const close = actions.createEl("button", {
       cls: "yh-icon-btn yh-ov-close",
       attr: { type: "button", title: "Close panel", "aria-label": "Close panel" }
     });
-    (0, import_obsidian12.setIcon)(close, "x");
+    (0, import_obsidian14.setIcon)(close, "x");
     close.addEventListener("click", () => {
-      if (import_obsidian12.Platform.isMobile) this.app.workspace.rightSplit.collapse();
+      if (import_obsidian14.Platform.isMobile) this.app.workspace.rightSplit.collapse();
       else void this.leaf.detach();
     });
   }
@@ -11905,8 +12222,8 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       cls: "yh-icon-btn",
       attr: { type: "button", title: "\u7B5B\u9009", "aria-label": "\u5C55\u5F00\u6216\u6536\u8D77\u7B5B\u9009" }
     });
-    (0, import_obsidian12.setIcon)(filterButton, "filter");
-    filterButton.toggleClass("is-active", this.filtersOpen);
+    (0, import_obsidian14.setIcon)(filterButton, "filter");
+    filterButton.toggleClass("is-active", this.filtersOpen || !!this.chapter);
     filterButton.setAttribute("aria-expanded", String(this.filtersOpen));
     const filterRow = container.createDiv({ cls: "yh-ov-filter-row" });
     filterRow.toggleClass("is-open", this.filtersOpen);
@@ -11915,7 +12232,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       this.filtersOpen = !this.filtersOpen;
       filterRow.toggleClass("is-open", this.filtersOpen);
       container.toggleClass("has-filters", this.filtersOpen);
-      filterButton.toggleClass("is-active", this.filtersOpen);
+      filterButton.toggleClass("is-active", this.filtersOpen || !!this.chapter);
       filterButton.setAttribute("aria-expanded", String(this.filtersOpen));
     });
     const color = filterRow.createEl("select", { cls: "yh-filter-select" });
@@ -11929,10 +12246,11 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       this.page = 0;
       await this.refreshList();
     });
-    const type = filterRow.createEl("select", { cls: "yh-filter-select" });
+    const type = filterRow.createEl("select", { cls: "yh-filter-select", attr: { "aria-label": "\u6279\u6CE8\u7C7B\u578B" } });
     type.createEl("option", { text: "\u5168\u90E8\u7C7B\u578B", value: "all" });
     type.createEl("option", { text: "\u9AD8\u4EAE", value: "highlight" });
     type.createEl("option", { text: "\u7B14\u8BB0", value: "note" });
+    type.createEl("option", { text: "\u5DF2\u5931\u8054", value: "orphaned" });
     type.value = this.type;
     type.addEventListener("change", async () => {
       this.type = type.value;
@@ -11954,11 +12272,56 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     exportFormat.createEl("option", { text: "\u9ED8\u8BA4\u6458\u8981", value: "summary" });
     exportFormat.createEl("option", { text: "\u6309\u989C\u8272\u5206\u7EC4", value: "by-color" });
     exportFormat.createEl("option", { text: "\u53EA\u5BFC\u51FA\u7B14\u8BB0", value: "notes-only" });
+    this.updateChapterOptions(container, cards);
+    const health = filterRow.createEl("button", { cls: "yh-health-action", text: "\u6279\u6CE8\u5065\u5EB7\u68C0\u67E5", attr: { type: "button" } });
+    health.onclick = () => this.plugin.showAnnotationHealth();
     exportFormat.value = this.exportFormat;
     exportFormat.addEventListener("change", async () => {
       this.exportFormat = exportFormat.value;
       await this.render();
     });
+  }
+  updateChapterOptions(root, cards) {
+    const source = this.sourcePath;
+    let select = root.querySelector(".yh-review-chapter");
+    this.chapterKeys.clear();
+    if (this.annotationScope !== "current" || !source?.toLowerCase().endsWith(".epub")) {
+      this.chapter = "";
+      select?.remove();
+      return;
+    }
+    const reader = this.plugin.chapterReader(source);
+    const counts = /* @__PURE__ */ new Map();
+    for (const card of cards) {
+      if (card.mode !== "epub") continue;
+      const section = reader?.reviewChapter(card.cfiRange ?? "");
+      const key = section?.key ?? "";
+      this.chapterKeys.set(card.id, key);
+      const group = counts.get(key) ?? { label: section?.label ?? "\u672A\u5B9A\u4F4D", count: 0 };
+      group.count++;
+      counts.set(key, group);
+    }
+    if (!select) {
+      select = root.querySelector(".yh-ov-filter-row").createEl("select", { cls: "yh-filter-select yh-review-chapter", attr: { "aria-label": "\u7AE0\u8282\u56DE\u987E" } });
+      select.addEventListener("change", () => {
+        this.chapter = select.value;
+        root.querySelector(".yh-ov-search-row button")?.toggleClass("is-active", !!this.chapter || this.filtersOpen);
+        this.page = 0;
+        void this.refreshList();
+      });
+    }
+    const options = [["", "\u5168\u90E8\u7AE0\u8282\uFF08" + this.chapterKeys.size + "\uFF09"]];
+    for (const [key, group] of [...counts].sort((a3, b3) => a3[1].label.localeCompare(b3[1].label, "zh", { numeric: true }))) {
+      options.push(["chapter:" + key, group.label + "\uFF08" + group.count + "\uFF09"]);
+    }
+    if (this.chapter && !options.some(([key]) => key === this.chapter)) options.push([this.chapter, "\u5F53\u524D\u7AE0\u8282\uFF080\uFF09"]);
+    const signature = JSON.stringify(options);
+    if (select.dataset.options !== signature) {
+      select.empty();
+      for (const [value, text] of options) select.createEl("option", { value, text });
+      select.dataset.options = signature;
+    }
+    select.value = this.chapter;
   }
   updateTagOptions(select, cards) {
     const tags = this.availableTags(cards);
@@ -11981,6 +12344,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     head.createSpan({ cls: `yh-ov-label yh-label--${cardData.color}`, text: COLOR_LABELS[cardData.color] });
     head.createSpan({ cls: "yh-ov-meta", text: cardData.mode === "md" ? "Markdown" : cardData.mode === "pdf" ? "PDF" : "EPUB" });
     head.createSpan({ cls: "yh-ov-dot", text: "\xB7" });
+    if (cardData.orphaned) head.createSpan({ cls: "yh-health-warning", text: "\u5DF2\u5931\u8054" });
     const resolvedTag = this.cardTag(cardData);
     const tag = head.createSpan({ cls: "yh-ov-tag", text: resolvedTag?.name ?? "\u672A\u5206\u7C7B" });
     if (resolvedTag) {
@@ -11990,7 +12354,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       }
       tag.empty();
       const icon = tag.createSpan({ cls: "yh-ov-tag-icon" });
-      (0, import_obsidian12.setIcon)(icon, resolvedTag.icon);
+      (0, import_obsidian14.setIcon)(icon, resolvedTag.icon);
       tag.createSpan({ text: resolvedTag.name });
     }
     head.createSpan({ cls: "yh-ov-time", text: formatTime(cardData.createdAt) });
@@ -12000,7 +12364,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     this.addExpandToggle(quote, card);
     if (cardData.content) {
       const content = card.createDiv({ cls: "yh-ov-content" });
-      void import_obsidian12.MarkdownRenderer.render(this.app, cardData.content, content, cardData.sourcePath, this.cardComponent ?? this).then(() => {
+      void import_obsidian14.MarkdownRenderer.render(this.app, cardData.content, content, cardData.sourcePath, this.cardComponent ?? this).then(() => {
         this.addExpandToggle(content, card);
       });
     }
@@ -12016,7 +12380,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
         cls: "yh-ov-btn yh-ov-btn--icon",
         attr: { type: "button", title: "\u7F16\u8F91\u7B14\u8BB0", "data-action": "edit-note" }
       });
-      (0, import_obsidian12.setIcon)(edit2, "pencil");
+      (0, import_obsidian14.setIcon)(edit2, "pencil");
       edit2.disabled = !file;
       edit2.addEventListener("click", () => {
         if (file) {
@@ -12042,9 +12406,16 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       text: "\u8DF3\u8F6C",
       attr: { type: "button", "data-action": "jump" }
     });
+    const repair = cardData.mode === "md" && cardData.orphaned;
+    if (repair) jump.setText("\u91CD\u65B0\u5B9A\u4F4D");
     jump.disabled = !file;
     jump.addEventListener("click", () => {
       if (file) {
+        if (repair) {
+          this.plugin.repair.start(file, cardData.id);
+          if (import_obsidian14.Platform.isMobile) this.app.workspace.rightSplit.collapse();
+          return;
+        }
         this.jumpTo(file, cardData.startOffset, cardData.pageNumber, cardData.mode, cardData.cfiRange);
       }
     });
@@ -12052,7 +12423,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       cls: "yh-ov-btn yh-ov-btn--icon",
       attr: { type: "button", title: "More annotation actions", "aria-label": "More annotation actions" }
     });
-    (0, import_obsidian12.setIcon)(more, "ellipsis");
+    (0, import_obsidian14.setIcon)(more, "ellipsis");
     more.disabled = !file;
     more.addEventListener("click", () => {
       if (file) {
@@ -12108,7 +12479,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
     });
   }
   openCardMenu(file, card, position) {
-    const menu = new import_obsidian12.Menu();
+    const menu = new import_obsidian14.Menu();
     const targetId = card.highlight?.id ?? card.note?.id ?? card.id;
     menu.addItem((item) => {
       item.setTitle("Copy annotation link").setIcon("link").onClick(() => {
@@ -12308,10 +12679,11 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
   }
   fileForCard(card) {
     const file = this.app.vault.getAbstractFileByPath(card.sourcePath);
-    return file instanceof import_obsidian12.TFile ? file : null;
+    return file instanceof import_obsidian14.TFile ? file : null;
   }
   filterCards(cards) {
-    return cards.filter((card) => this.color === "all" || card.color === this.color).filter((card) => {
+    return cards.filter((card) => !this.chapter || card.mode === "epub" && this.chapter === "chapter:" + this.chapterKeys.get(card.id)).filter((card) => this.color === "all" || card.color === this.color).filter((card) => {
+      if (this.type === "orphaned") return !!card.orphaned;
       if (this.type === "all") {
         return true;
       }
@@ -12366,6 +12738,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
         this.annotationScope,
         this.annotationScope === "current" ? this.sourceFile()?.path : "",
         this.query,
+        this.chapter,
         this.color,
         this.type,
         this.tag,
@@ -12377,20 +12750,20 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       const valid = () => !this.closed && snapshot === state() && (this.annotationScope === "all" || !!file && this.sourceFile()?.path === file.path);
       const folder = this.plugin.settings.exportFolder;
       const full = () => this.annotationScope === "all" ? this.plugin.store.exportAllNotes(this.exportFormat, folder) : this.plugin.store.exportNotes(file, this.exportFormat, folder);
-      const fail = (error) => new import_obsidian12.Notice("\u6279\u6CE8\u5BFC\u51FA\u5931\u8D25\uFF1A" + (error instanceof Error ? error.message : String(error)));
+      const fail = (error) => new import_obsidian14.Notice("\u6279\u6CE8\u5BFC\u51FA\u5931\u8D25\uFF1A" + (error instanceof Error ? error.message : String(error)));
       const run = async (write) => {
         exportButton.disabled = true;
         try {
           if (!valid()) throw new Error("\u6279\u6CE8\u6216\u7B5B\u9009\u6761\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
           const exported = await write();
-          new import_obsidian12.Notice("\u5DF2\u5BFC\u51FA\u7B14\u8BB0\u81F3 " + exported.path);
+          new import_obsidian14.Notice("\u5DF2\u5BFC\u51FA\u7B14\u8BB0\u81F3 " + exported.path);
         } catch (error) {
           fail(error);
         } finally {
           exportButton.disabled = false;
         }
       };
-      if (!this.query && this.color === "all" && this.type === "all" && this.tag === ALL_TAGS_FILTER) {
+      if (!this.query && !this.chapter && this.color === "all" && this.type === "all" && this.tag === ALL_TAGS_FILTER) {
         await run(full);
         return;
       }
@@ -12398,7 +12771,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
         const { documents, cards } = await this.loadCards(this.sourceFile());
         if (!valid()) throw new Error("\u8BF7\u91CD\u65B0\u786E\u8BA4\u7B5B\u9009\u8303\u56F4");
         const selection = this.plugin.store.prepareFilteredExport(documents, this.filterCards(cards), this.exportFormat);
-        const menu = new import_obsidian12.Menu();
+        const menu = new import_obsidian14.Menu();
         menu.addItem((item) => item.setTitle(`\u5F53\u524D\u7B5B\u9009\u7ED3\u679C\uFF08${selection.cardCount} \u5F20\u5361\u7247 \xB7 ${selection.count} \u6761\uFF09`).setDisabled(!selection.count).onClick(() => run(() => selection.write(file, folder, valid))));
         menu.addItem((item) => item.setTitle("\u539F\u8303\u56F4\u5168\u90E8").onClick(() => run(full)));
         menu.showAtMouseEvent(event);
@@ -12419,7 +12792,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
   async jumpTo(file, offset, pageNumber, mode = "md", cfiRange) {
     const leaf = this.app.workspace.getLeaf(false);
     await leaf.openFile(file);
-    if (import_obsidian12.Platform.isMobile) this.app.workspace.rightSplit.collapse();
+    if (import_obsidian14.Platform.isMobile) this.app.workspace.rightSplit.collapse();
     if (mode === "epub" && cfiRange) {
       this.plugin.navigateEpubToCfi(file, cfiRange);
       return;
@@ -12430,7 +12803,7 @@ var AnnotationSidebarView = class extends import_obsidian12.ItemView {
       }, 120);
       return;
     }
-    const view = leaf.view instanceof import_obsidian12.MarkdownView ? leaf.view : this.app.workspace.getActiveViewOfType(import_obsidian12.MarkdownView);
+    const view = leaf.view instanceof import_obsidian14.MarkdownView ? leaf.view : this.app.workspace.getActiveViewOfType(import_obsidian14.MarkdownView);
     if (!view) {
       return;
     }
@@ -12487,9 +12860,29 @@ function rememberJump(stack, cfi) {
   stack.push(cfi);
   if (stack.length > 20) stack.shift();
 }
+function reviewSection(rows, target, doc, hrefAt) {
+  if (!Number.isInteger(target.index) || target.index < 0) return null;
+  const candidates = rows.filter((row2) => row2.spineIndex === target.index && row2.href);
+  if (!candidates.length) return null;
+  let row = candidates[0];
+  if (candidates.length > 1 || row.href.includes("#")) {
+    if (!doc || !target.anchor) return null;
+    const range = target.anchor(doc);
+    const start = range.cloneRange(), end = range.cloneRange();
+    start.collapse(true);
+    end.collapse(false);
+    const href = hrefAt(start);
+    if (!href || href !== hrefAt(end)) return null;
+    const matches = candidates.filter((r3) => r3.href === href);
+    if (matches.length !== 1) return null;
+    row = matches[0];
+  }
+  const index = rows.indexOf(row);
+  return { key: row.href, label: index + 1 + ". " + row.label };
+}
 
 // src/epub/EpubPreviews.ts
-var import_obsidian13 = require("obsidian");
+var import_obsidian15 = require("obsidian");
 function semantic(el, name) {
   const type = el.getAttributeNS("http://www.idpf.org/2007/ops", "type") ?? el.getAttribute("epub:type");
   return type?.split(/\s+/).includes(name) || el.getAttribute("role") === "doc-" + name;
@@ -12511,7 +12904,7 @@ function footnote(link) {
   });
   return copy.textContent?.trim() ?? "";
 }
-var Preview = class extends import_obsidian13.Modal {
+var Preview = class extends import_obsidian15.Modal {
   constructor(app, source, done) {
     super(app);
     this.source = source;
@@ -12535,7 +12928,7 @@ var Preview = class extends import_obsidian13.Modal {
     const img = frame.createEl("img", { attr: { alt: image.alt, draggable: "false" } });
     img.onerror = () => {
       this.close();
-      new import_obsidian13.Notice("\u65E0\u6CD5\u663E\u793A\u63D2\u56FE");
+      new import_obsidian15.Notice("\u65E0\u6CD5\u663E\u793A\u63D2\u56FE");
     };
     img.src = image.currentSrc || image.src;
     let zoom = 0;
@@ -12547,7 +12940,7 @@ var Preview = class extends import_obsidian13.Modal {
     };
     for (const [label, icon, scale] of [["\u9002\u5E94\u7A97\u53E3", "maximize", 0], ["100%", "", 1], ["200%", "", 2]]) {
       const button = tools.createEl("button", { attr: { title: label, "aria-label": label } });
-      if (icon) (0, import_obsidian13.setIcon)(button, icon);
+      if (icon) (0, import_obsidian15.setIcon)(button, icon);
       else button.setText(label);
       button.onclick = () => resize(scale);
     }
@@ -12639,7 +13032,7 @@ var EpubPreviews = class {
 };
 
 // src/epub/EpubReaderView.ts
-var import_obsidian18 = require("obsidian");
+var import_obsidian20 = require("obsidian");
 
 // src/epub/EpubChapterResolver.ts
 function resolveChapterLabel(entries, spineIndex) {
@@ -12984,7 +13377,7 @@ function installFoliateCustomElementGuard(registry = customElements) {
 }
 
 // src/epub/EpubFoliatePatches.ts
-var import_obsidian14 = require("obsidian");
+var import_obsidian16 = require("obsidian");
 var foliateBlobIframePatchInstalled = false;
 var foliateBlobIframeLoadTokens = /* @__PURE__ */ new WeakMap();
 async function readBlobUrlAsText(url) {
@@ -13320,8 +13713,8 @@ async function showFoliateStart(view) {
 }
 
 // src/epub/EpubNoteModal.ts
-var import_obsidian15 = require("obsidian");
-var EpubNoteModal = class extends import_obsidian15.Modal {
+var import_obsidian17 = require("obsidian");
+var EpubNoteModal = class extends import_obsidian17.Modal {
   constructor(app, selectedText, tags, initial, onSubmit, titleText = "\u5199\u4E0B\u4F60\u7684\u60F3\u6CD5") {
     super(app);
     this.tags = tags;
@@ -13400,7 +13793,7 @@ var EpubNoteModal = class extends import_obsidian15.Modal {
       chip.title = tag.enabled ? tag.name : `${tag.name}\uFF08\u5DF2\u505C\u7528\uFF09`;
       chip.setAttribute("data-tag-id", tag.id);
       const icon = chip.createSpan({ cls: "yh-epub-note-type-icon" });
-      (0, import_obsidian15.setIcon)(icon, tag.icon);
+      (0, import_obsidian17.setIcon)(icon, tag.icon);
       chip.createSpan({ text: tag.name });
       if (tag.id === this.tagId) {
         chip.addClass("is-active");
@@ -13553,7 +13946,7 @@ body pre, body pre *, body code, body code *, body kbd, body kbd *, body samp, b
 };
 
 // src/epub/EpubSearch.ts
-var import_obsidian16 = require("obsidian");
+var import_obsidian18 = require("obsidian");
 function normalizeEpubSearchResult(raw, label = "") {
   if (!raw || typeof raw !== "object") {
     return null;
@@ -13633,7 +14026,7 @@ var EpubSearchController = class {
     const label = running ? "\u505C\u6B62\u641C\u7D22" : "\u6E05\u7A7A\u641C\u7D22";
     this.action.setAttribute("aria-label", label);
     this.action.title = label;
-    (0, import_obsidian16.setIcon)(this.action, running ? "square" : "x");
+    (0, import_obsidian18.setIcon)(this.action, running ? "square" : "x");
   }
   cancel() {
     this.token++;
@@ -13935,14 +14328,14 @@ var EpubNavigationController = class {
 };
 
 // src/epub/EpubReadingSettingsModal.ts
-var import_obsidian17 = require("obsidian");
+var import_obsidian19 = require("obsidian");
 var FONT_FAMILIES = [
   { id: "publisher", label: "\u8DDF\u968F\u4E66\u7C4D" },
   { id: "serif", label: "\u886C\u7EBF\u5B57\u4F53" },
   { id: "sans", label: "\u65E0\u886C\u7EBF\u5B57\u4F53" },
   { id: "kaiti", label: "\u6977\u4F53" }
 ];
-var EpubReadingSettingsModal = class extends import_obsidian17.Modal {
+var EpubReadingSettingsModal = class extends import_obsidian19.Modal {
   constructor(app, profile, onChange, onReset) {
     super(app);
     this.onChange = onChange;
@@ -13960,64 +14353,64 @@ var EpubReadingSettingsModal = class extends import_obsidian17.Modal {
       cls: "setting-item-description",
       text: "\u4FEE\u6539\u4F1A\u7ACB\u5373\u5E94\u7528\u5230\u5F53\u524D EPUB\uFF0C\u5E76\u4FDD\u5B58\u4E3A\u5F53\u524D\u8BBE\u5907\u7684\u9605\u8BFB\u6392\u7248\u3002"
     });
-    new import_obsidian17.Setting(contentEl).setName("\u5B57\u4F53").addDropdown((dropdown) => {
+    new import_obsidian19.Setting(contentEl).setName("\u5B57\u4F53").addDropdown((dropdown) => {
       for (const family of FONT_FAMILIES) dropdown.addOption(family.id, family.label);
       dropdown.setValue(this.draft.fontFamily).onChange((value) => {
         this.update({ fontFamily: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u542F\u7528\u672C\u673A\u5B57\u4F53").setDesc("\u8F93\u5165\u7535\u8111\u4E2D\u5DF2\u5B89\u88C5\u7684\u5B57\u4F53\u540D\u79F0\uFF1B\u627E\u4E0D\u5230\u65F6\u4F1A\u81EA\u52A8\u56DE\u9000\u3002\u5173\u95ED\u540E\u4ECD\u4FDD\u7559\u540D\u79F0\u3002").addToggle((toggle) => {
+    new import_obsidian19.Setting(contentEl).setName("\u542F\u7528\u672C\u673A\u5B57\u4F53").setDesc("\u8F93\u5165\u7535\u8111\u4E2D\u5DF2\u5B89\u88C5\u7684\u5B57\u4F53\u540D\u79F0\uFF1B\u627E\u4E0D\u5230\u65F6\u4F1A\u81EA\u52A8\u56DE\u9000\u3002\u5173\u95ED\u540E\u4ECD\u4FDD\u7559\u540D\u79F0\u3002").addToggle((toggle) => {
       toggle.setValue(this.draft.customFontEnabled === true).onChange((value) => {
         this.update({ customFontEnabled: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u5B57\u4F53\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text) => {
+    new import_obsidian19.Setting(contentEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u5B57\u4F53\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text) => {
       text.setPlaceholder("Microsoft YaHei").setValue(this.draft.customFontFamily ?? "").onChange((value) => this.update({ customFontFamily: value }));
       text.inputEl.addEventListener("blur", () => this.commitCustomFontFamily());
     });
-    new import_obsidian17.Setting(contentEl).setName("\u5B57\u53F7").setDesc(`${this.draft.fontSize}px`).addSlider((slider) => {
+    new import_obsidian19.Setting(contentEl).setName("\u5B57\u53F7").setDesc(`${this.draft.fontSize}px`).addSlider((slider) => {
       slider.setLimits(12, 28, 1).setValue(this.draft.fontSize).setDynamicTooltip().onChange((value) => {
         this.update({ fontSize: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u884C\u8DDD").setDesc(this.draft.lineHeight.toFixed(1)).addSlider((slider) => {
+    new import_obsidian19.Setting(contentEl).setName("\u884C\u8DDD").setDesc(this.draft.lineHeight.toFixed(1)).addSlider((slider) => {
       slider.setLimits(1.4, 2.2, 0.1).setValue(this.draft.lineHeight).setDynamicTooltip().onChange((value) => {
         this.update({ lineHeight: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u6B63\u6587\u5BBD\u5EA6").setDesc(`${this.draft.contentWidth}px`).addSlider((slider) => {
+    new import_obsidian19.Setting(contentEl).setName("\u6B63\u6587\u5BBD\u5EA6").setDesc(`${this.draft.contentWidth}px`).addSlider((slider) => {
       slider.setLimits(520, 1e3, 10).setValue(this.draft.contentWidth).setDynamicTooltip().onChange((value) => {
         this.update({ contentWidth: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u5BF9\u9F50").addDropdown((dropdown) => {
+    new import_obsidian19.Setting(contentEl).setName("\u5BF9\u9F50").addDropdown((dropdown) => {
       dropdown.addOption("start", "\u8DDF\u968F\u4E66\u7C4D");
       dropdown.addOption("justify", "\u4E24\u7AEF\u5BF9\u9F50");
       dropdown.setValue(this.draft.textAlign).onChange((value) => {
         this.update({ textAlign: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u9605\u8BFB\u6D41\u6A21\u5F0F").addDropdown((dropdown) => {
+    new import_obsidian19.Setting(contentEl).setName("\u9605\u8BFB\u6D41\u6A21\u5F0F").addDropdown((dropdown) => {
       dropdown.addOption("scrolled", "\u6EDA\u52A8");
       dropdown.addOption("paginated", "\u5206\u9875");
       dropdown.setValue(this.draft.flow).onChange((value) => {
         this.update({ flow: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u9605\u8BFB\u4E3B\u9898").addDropdown((dropdown) => {
+    new import_obsidian19.Setting(contentEl).setName("\u9605\u8BFB\u4E3B\u9898").addDropdown((dropdown) => {
       for (const theme of EPUB_READING_THEMES) dropdown.addOption(theme.id, theme.label);
       dropdown.setValue(this.draft.theme).onChange((value) => {
         this.update({ theme: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u7535\u5B50\u58A8\u6C34\u6A21\u5F0F").setDesc("\u4F7F\u7528\u7EAF\u9ED1\u767D\u3001\u9AD8\u5BF9\u6BD4\u3001\u65E0\u52A8\u753B\u548C\u65E0\u9634\u5F71\u7684 EPUB \u9605\u8BFB\u754C\u9762\uFF1B\u4E0D\u6539\u53D8 Obsidian \u5168\u5C40\u4E3B\u9898\u3002").addToggle((toggle) => {
+    new import_obsidian19.Setting(contentEl).setName("\u7535\u5B50\u58A8\u6C34\u6A21\u5F0F").setDesc("\u4F7F\u7528\u7EAF\u9ED1\u767D\u3001\u9AD8\u5BF9\u6BD4\u3001\u65E0\u52A8\u753B\u548C\u65E0\u9634\u5F71\u7684 EPUB \u9605\u8BFB\u754C\u9762\uFF1B\u4E0D\u6539\u53D8 Obsidian \u5168\u5C40\u4E3B\u9898\u3002").addToggle((toggle) => {
       toggle.setValue(this.draft.einkMode === true).onChange((value) => {
         this.update({ einkMode: value });
       });
     });
-    new import_obsidian17.Setting(contentEl).setName("\u6062\u590D\u9ED8\u8BA4\u6392\u7248").setDesc("\u6062\u590D\u4E3A\u58A8\u5149\u7684\u9ED8\u8BA4\u9605\u8BFB\u6392\u7248").addButton((button) => {
+    new import_obsidian19.Setting(contentEl).setName("\u6062\u590D\u9ED8\u8BA4\u6392\u7248").setDesc("\u6062\u590D\u4E3A\u58A8\u5149\u7684\u9ED8\u8BA4\u9605\u8BFB\u6392\u7248").addButton((button) => {
       button.setTooltip("\u6062\u590D\u9ED8\u8BA4\u6392\u7248");
-      (0, import_obsidian17.setIcon)(button.buttonEl, "rotate-ccw");
+      (0, import_obsidian19.setIcon)(button.buttonEl, "rotate-ccw");
       button.onClick(async () => {
         this.draft = { ...await this.onReset() };
         this.render();
@@ -14221,12 +14614,14 @@ var EPUB_READER_VIEW_TYPE = "inklight-epub-reader";
 var READING_TIME_FLUSH_INTERVAL_MS = 6e4;
 var WHEEL_DEBOUNCE_MS = 400;
 var PROGRESS_SAVE_DEBOUNCE_MS = 2e3;
-var EpubReaderView = class extends import_obsidian18.FileView {
+var EpubReaderView = class extends import_obsidian20.FileView {
   // ================================================================
   // 构造 & 生命周期
   // ================================================================
-  constructor(leaf, store, settings, refreshAnnotations, offerAnnotationUndo, getReadingProfile, saveReadingProfile, resetReadingProfile, coverCache, refreshLibrary) {
+  constructor(leaf, store, settings, refreshAnnotations, offerAnnotationUndo, getReadingProfile, saveReadingProfile, resetReadingProfile, coverCache, refreshLibrary, openOverview, reviewReady) {
     super(leaf);
+    this.openOverview = openOverview;
+    this.reviewReady = reviewReady;
     // ---- foliate 实例 ----
     this.foliateView = null;
     this.layoutController = null;
@@ -14239,6 +14634,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
     this.currentSectionIndex = 0;
     // ---- 状态 ----
     this.outline = [];
+    this.reviewCache = /* @__PURE__ */ new Map();
     this.currentHref = "";
     this.chapterButtons = [];
     this.previews = new EpubPreviews();
@@ -14297,6 +14693,8 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       }
       const index = typeof detail.index === "number" ? detail.index : this.currentSectionIndex;
       this.currentLoadedDoc = doc;
+      for (const [key, result] of this.reviewCache) if (!result) this.reviewCache.delete(key);
+      if (this.file) this.reviewReady?.(this.file.path);
       stripScriptsFromDocument(doc);
       void inlineBlockedStylesheets({ document: doc });
       this.previews.attach(this.app, doc, this.currentEinkMode);
@@ -14342,6 +14740,27 @@ var EpubReaderView = class extends import_obsidian18.FileView {
     });
     this.readingProfile = getReadingProfile();
     this.applyProfileState(this.readingProfile);
+  }
+  reviewChapter(cfi) {
+    const view = this.foliateView;
+    if (!view?.resolveCFI || !cfi?.startsWith("epubcfi(") || !cfi.includes("!")) return null;
+    const cached = this.reviewCache.get(cfi);
+    if (cached !== void 0) return cached;
+    try {
+      const target = view.resolveCFI(cfi);
+      const doc = view.renderer?.getContents?.().find((item) => item.index === target.index)?.doc;
+      const result = reviewSection(
+        this.outline,
+        target,
+        doc ?? void 0,
+        (range) => view.getProgressOf?.(target.index, range)?.tocItem?.href
+      );
+      this.reviewCache.set(cfi, result);
+      return result;
+    } catch {
+      this.reviewCache.set(cfi, null);
+      return null;
+    }
   }
   applyProfileState(profile) {
     this.currentFlowMode = profile.flow;
@@ -14394,7 +14813,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       await this.saveReadingProfile(this.readingProfile);
     } catch (error) {
       console.error("yh-inklight: EPUB reading profile save failed", error);
-      new import_obsidian18.Notice("EPUB \u9605\u8BFB\u6392\u7248\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5F53\u524D\u8BBE\u5907\u7684\u6392\u7248\u8BBE\u7F6E");
+      new import_obsidian20.Notice("EPUB \u9605\u8BFB\u6392\u7248\u4FDD\u5B58\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5F53\u524D\u8BBE\u5907\u7684\u6392\u7248\u8BBE\u7F6E");
     }
   }
   openReadingSettings() {
@@ -14469,7 +14888,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       this.renderSidebar();
     } catch (error) {
       console.error("yh-inklight: EPUB load failed", error);
-      new import_obsidian18.Notice(`\u58A8\u5149 EPUB \u52A0\u8F7D\u5931\u8D25: ${error instanceof Error ? error.message : String(error)}`);
+      new import_obsidian20.Notice(`\u58A8\u5149 EPUB \u52A0\u8F7D\u5931\u8D25: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   async cacheOpenedBookCover(path, sourceMtime, book) {
@@ -14538,12 +14957,12 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", title: "\u5207\u6362\u4FA7\u8FB9\u680F", "aria-label": "\u5207\u6362\u4FA7\u8FB9\u680F" }
     });
-    (0, import_obsidian18.setIcon)(toggleBtn, "menu");
+    (0, import_obsidian20.setIcon)(toggleBtn, "menu");
     const back = this.backButton = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
       attr: { "aria-label": "\u56DE\u5230\u8DF3\u8F6C\u524D", title: "\u56DE\u5230\u8DF3\u8F6C\u524D" }
     });
-    (0, import_obsidian18.setIcon)(back, "arrow-left");
+    (0, import_obsidian20.setIcon)(back, "arrow-left");
     back.hidden = !this.canJumpBack();
     back.addEventListener("click", () => this.jumpBack());
     toggleBtn.addEventListener("click", () => this.toggleSidebar());
@@ -14555,31 +14974,31 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", title: "\u9605\u8BFB\u6392\u7248\u8BBE\u7F6E", "aria-label": "\u9605\u8BFB\u6392\u7248\u8BBE\u7F6E" }
     });
-    (0, import_obsidian18.setIcon)(settingsBtn, "settings");
+    (0, import_obsidian20.setIcon)(settingsBtn, "settings");
     settingsBtn.addEventListener("click", () => this.openReadingSettings());
     const searchBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", title: "\u641C\u7D22\u5168\u6587", "aria-label": "\u641C\u7D22\u5168\u6587" }
     });
-    (0, import_obsidian18.setIcon)(searchBtn, "search");
+    (0, import_obsidian20.setIcon)(searchBtn, "search");
     searchBtn.addEventListener("click", () => this.openSidebarTab("search"));
     const flowBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", "aria-label": "\u5207\u6362\u9605\u8BFB\u6D41", title: this.currentFlowMode === "paginated" ? "\u5207\u6362\u4E3A\u6EDA\u52A8" : "\u5207\u6362\u4E3A\u5206\u9875" }
     });
-    (0, import_obsidian18.setIcon)(flowBtn, this.currentFlowMode === "paginated" ? "align-justify" : "columns");
+    (0, import_obsidian20.setIcon)(flowBtn, this.currentFlowMode === "paginated" ? "align-justify" : "columns");
     flowBtn.addEventListener("click", () => this.toggleFlowMode());
     const prevBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", title: "\u4E0A\u4E00\u9875", "aria-label": "\u4E0A\u4E00\u9875" }
     });
-    (0, import_obsidian18.setIcon)(prevBtn, "chevron-left");
+    (0, import_obsidian20.setIcon)(prevBtn, "chevron-left");
     prevBtn.addEventListener("click", () => this.prevPage());
     const nextBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", title: "\u4E0B\u4E00\u9875", "aria-label": "\u4E0B\u4E00\u9875" }
     });
-    (0, import_obsidian18.setIcon)(nextBtn, "chevron-right");
+    (0, import_obsidian20.setIcon)(nextBtn, "chevron-right");
     nextBtn.addEventListener("click", () => this.nextPage());
   }
   // ================================================================
@@ -14759,7 +15178,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
   }
   /**
    * 在指定位置显示浮动上下文菜单。
-   * 包含 5 色画线圆点、标注按钮和 AI 按钮（预留）。
+   * 与 Markdown、PDF 共用高亮颜色顺序及批注、复制和总览操作。
    *
    * @param left - 菜单左侧像素位置（相对于视口）
    * @param top - 菜单顶部像素位置（相对于视口）
@@ -14776,8 +15195,8 @@ var EpubReaderView = class extends import_obsidian18.FileView {
         cls: `yh-epub-context-dot yh-dot--${color}`,
         attr: {
           type: "button",
-          title: COLOR_LABELS[color],
-          "aria-label": `${COLOR_LABELS[color]}\u753B\u7EBF`
+          title: `\u9AD8\u4EAE ${COLOR_LABELS[color]}`,
+          "aria-label": `\u9AD8\u4EAE ${COLOR_LABELS[color]}`
         }
       });
       dot.style.background = EPUB_COLOR_MAP[color];
@@ -14786,20 +15205,29 @@ var EpubReaderView = class extends import_obsidian18.FileView {
         this.dismissContextMenu();
       });
     }
-    const noteBtn = menu.createEl("button", {
-      cls: "yh-epub-context-note-btn",
-      attr: { type: "button", title: "\u6DFB\u52A0\u6807\u6CE8" },
-      text: "\u{1F4DD}"
-    });
-    noteBtn.addEventListener("click", () => {
-      void this.openNoteModal(cfiRange, text);
-      this.dismissContextMenu();
-    });
-    const clampedLeft = Math.max(8, Math.min(left, window.innerWidth - 260));
-    const clampedTop = Math.max(8, Math.min(top + 8, window.innerHeight - 48));
+    menu.createDiv({ cls: "yh-toolbar-sep" });
+    const action = (label, icon, run) => {
+      const button = menu.createEl("button", {
+        cls: "yh-toolbar-action yh-epub-context-note-btn",
+        attr: { type: "button", title: label, "aria-label": label }
+      });
+      (0, import_obsidian20.setIcon)(button, icon);
+      button.onclick = () => {
+        this.dismissContextMenu();
+        run();
+      };
+    };
+    action("\u6DFB\u52A0\u6279\u6CE8", "message-square", () => void this.openNoteModal(cfiRange, text));
+    action("\u590D\u5236", "copy", () => void navigator.clipboard.writeText(text).then(
+      () => new import_obsidian20.Notice("\u5DF2\u590D\u5236"),
+      () => new import_obsidian20.Notice("\u590D\u5236\u5931\u8D25")
+    ));
+    if (this.openOverview) action("\u6253\u5F00\u603B\u89C8", "list", this.openOverview);
+    document.body.appendChild(menu);
+    const clampedLeft = Math.max(8, Math.min(left, window.innerWidth - menu.offsetWidth - 8));
+    const clampedTop = Math.max(8, Math.min(top + 8, window.innerHeight - menu.offsetHeight - 8));
     menu.style.left = `${clampedLeft}px`;
     menu.style.top = `${clampedTop}px`;
-    document.body.appendChild(menu);
     this.contextMenuEl = menu;
     this.contextMenuOutsideHandler = (ev) => {
       if (this.contextMenuEl && ev.target instanceof Node && !this.contextMenuEl.contains(ev.target)) {
@@ -14863,7 +15291,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       this.offerAnnotationUndo(this.file, annotation.id, "\u9AD8\u4EAE");
     } catch (error) {
       console.error("yh-inklight: EPUB highlight creation failed", error);
-      new import_obsidian18.Notice("\u753B\u7EBF\u521B\u5EFA\u5931\u8D25");
+      new import_obsidian20.Notice("\u753B\u7EBF\u521B\u5EFA\u5931\u8D25");
     }
   }
   /**
@@ -14915,7 +15343,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
           this.offerAnnotationUndo(this.file, annotation.id, "\u6279\u6CE8");
         } catch (error) {
           console.error("yh-inklight: EPUB comment creation failed", error);
-          new import_obsidian18.Notice("\u6807\u6CE8\u521B\u5EFA\u5931\u8D25");
+          new import_obsidian20.Notice("\u6807\u6CE8\u521B\u5EFA\u5931\u8D25");
         }
       }
     ).open();
@@ -14976,10 +15404,10 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       }
       this.refreshRenditionAnnotations();
       this.refreshAnnotations();
-      new import_obsidian18.Notice("\u6807\u6CE8\u5DF2\u5220\u9664");
+      new import_obsidian20.Notice("\u6807\u6CE8\u5DF2\u5220\u9664");
     } catch (error) {
       console.error("yh-inklight: EPUB annotation deletion failed", error);
-      new import_obsidian18.Notice("\u6807\u6CE8\u5220\u9664\u5931\u8D25");
+      new import_obsidian20.Notice("\u6807\u6CE8\u5220\u9664\u5931\u8D25");
     }
   }
   /**
@@ -15228,7 +15656,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
       else if (from !== target && from !== this.currentCfi) rememberJump(this.jumps, from);
       if (close) this.closeSidebarOnCoarsePointer();
     } catch {
-      if (this.foliateView === view) new import_obsidian18.Notice("\u65E0\u6CD5\u5B9A\u4F4D\u5230\u8BE5\u4F4D\u7F6E\u3002");
+      if (this.foliateView === view) new import_obsidian20.Notice("\u65E0\u6CD5\u5B9A\u4F4D\u5230\u8BE5\u4F4D\u7F6E\u3002");
     } finally {
       if (this.foliateView === view) {
         this.navigating = false;
@@ -15392,6 +15820,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
     this.currentLoadedDoc = null;
     this.jumps.length = 0;
     this.navigating = false;
+    this.reviewCache.clear();
     this.outline = [];
     this.tocEntries = [];
     this.chapterButtons = [];
@@ -15577,7 +16006,7 @@ var EpubReaderView = class extends import_obsidian18.FileView {
 };
 
 // src/epub/EpubBookshelfView.ts
-var import_obsidian19 = require("obsidian");
+var import_obsidian21 = require("obsidian");
 
 // src/epub/readingLibrary.ts
 function normalizeLibraryViewMode(value) {
@@ -15634,7 +16063,7 @@ function createReadingLibraryItem(file, epubProgress, pdfProgress, pdfProgressTr
 
 // src/epub/EpubBookshelfView.ts
 var EPUB_BOOKSHELF_VIEW_TYPE = "inklight-epub-bookshelf";
-var ReadingLibraryView = class extends import_obsidian19.ItemView {
+var ReadingLibraryView = class extends import_obsidian21.ItemView {
   constructor(leaf, store, openBook, openPdf, getReadingProfile, isPdfProgressTrackingEnabled, coverCache, viewModeStorageKey, openAnnotations) {
     super(leaf);
     this.store = store;
@@ -15672,7 +16101,7 @@ var ReadingLibraryView = class extends import_obsidian19.ItemView {
     this.registerEvent(this.app.vault.on("delete", () => this.refresh()));
     this.registerEvent(this.app.vault.on("rename", () => this.refresh()));
     this.registerEvent(this.app.vault.on("modify", (file) => {
-      if (file instanceof import_obsidian19.TFile && (file.extension.toLowerCase() === "pdf" || SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase()))) this.refresh();
+      if (file instanceof import_obsidian21.TFile && (file.extension.toLowerCase() === "pdf" || SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase()))) this.refresh();
     }));
     this.registerInterval(window.setInterval(() => {
       if (this.observedStoreVersion !== this.store.version) {
@@ -15812,7 +16241,7 @@ var ReadingLibraryView = class extends import_obsidian19.ItemView {
   }
   createViewButton(parent, mode, label, icon) {
     const button = parent.createEl("button", { cls: "bookshelf-view-button", attr: { type: "button", title: label, "aria-label": label } });
-    (0, import_obsidian19.setIcon)(button, icon);
+    (0, import_obsidian21.setIcon)(button, icon);
     button.addEventListener("click", () => {
       if (this.viewMode === mode) return;
       this.viewMode = mode;
@@ -15887,13 +16316,13 @@ var ReadingLibraryView = class extends import_obsidian19.ItemView {
         if (this.viewMode === "grid") {
           const cover = row.createDiv({ cls: "bookshelf-cover" });
           const initial = cover.createSpan({ cls: "bookshelf-cover-initial" });
-          if (item.kind === "pdf") (0, import_obsidian19.setIcon)(initial, "file-text");
+          if (item.kind === "pdf") (0, import_obsidian21.setIcon)(initial, "file-text");
           else initial.setText(Array.from(item.basename.trim())[0] ?? "\xB7");
           cover.createSpan({ cls: "bookshelf-cover-format", text: item.extension.toUpperCase() });
           if (item.kind === "ebook") coverSlots.push({ file, element: cover });
         } else {
           const icon = row.createSpan({ cls: "bookshelf-file-icon" });
-          (0, import_obsidian19.setIcon)(icon, item.kind === "pdf" ? "file-text" : "book-open");
+          (0, import_obsidian21.setIcon)(icon, item.kind === "pdf" ? "file-text" : "book-open");
         }
         const body = row.createDiv({ cls: "bookshelf-body", attr: { title: item.path } });
         body.createDiv({ cls: "bookshelf-title", text: item.basename });
@@ -15982,7 +16411,7 @@ function formatReadingTime(seconds) {
 }
 
 // src/epub/EpubGotoHandler.ts
-var import_obsidian20 = require("obsidian");
+var import_obsidian22 = require("obsidian");
 var CALLOUT_TYPE = "inklight-epub";
 var CFI_COMMENT_RE = /<!--\s*yh-epub-cfi:\s*(epubcfi\([\s\S]*?\))\s*-->/;
 var SOURCE_EXTENSIONS = ["epub", "mobi", "azw3", "fb2", "fbz", "cbz", "txt"];
@@ -16056,7 +16485,7 @@ function wireGotoAnchor(anchor, sourcePath, goto, resolveAnn, app) {
       void goto(target.file, target.cfi);
       return;
     }
-    new import_obsidian20.Notice("Unable to resolve source annotation");
+    new import_obsidian22.Notice("Unable to resolve source annotation");
   });
 }
 function findTargetNear(container, exportPath, app) {
@@ -16105,7 +16534,7 @@ function findEpubFileFromExportPath(exportPath, app) {
 }
 
 // src/readingNotes/readingNoteSync.ts
-var import_obsidian21 = require("obsidian");
+var import_obsidian23 = require("obsidian");
 var ReadingNoteSync = class {
   constructor(app, store, binding, getFolder, getTags) {
     this.app = app;
@@ -16125,7 +16554,7 @@ var ReadingNoteSync = class {
       this.timers.delete(file.path);
       void this.sync(file).catch((error) => {
         console.error("yh-inklight: reading note sync failed", error);
-        new import_obsidian21.Notice(`\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u9605\u8BFB\u7B14\u8BB0\u540C\u6B65\u5931\u8D25\uFF1A${error instanceof Error ? error.message : "\u8BF7\u7A0D\u540E\u91CD\u8BD5"}`);
+        new import_obsidian23.Notice(`\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u9605\u8BFB\u7B14\u8BB0\u540C\u6B65\u5931\u8D25\uFF1A${error instanceof Error ? error.message : "\u8BF7\u7A0D\u540E\u91CD\u8BD5"}`);
       });
     }, delay));
   }
@@ -16169,7 +16598,7 @@ var ReadingNoteSync = class {
 };
 
 // src/readingNotes/readingNoteLifecycle.ts
-var import_obsidian22 = require("obsidian");
+var import_obsidian24 = require("obsidian");
 function movedNotePath(path, oldPath, newPath) {
   if (path === oldPath) return newPath;
   if (path.startsWith(`${oldPath}/`)) return `${newPath}${path.slice(oldPath.length)}`;
@@ -16183,7 +16612,7 @@ var ReadingNoteLifecycle = class {
     this.getTags = getTags;
   }
   async onNoteRenamed(file, oldPath) {
-    if (!(file instanceof import_obsidian22.TFolder) && (!(file instanceof import_obsidian22.TFile) || file.extension.toLowerCase() !== "md")) return;
+    if (!(file instanceof import_obsidian24.TFolder) && (!(file instanceof import_obsidian24.TFile) || file.extension.toLowerCase() !== "md")) return;
     const documents = await this.store.getIndexedDocuments();
     for (const document2 of documents) {
       const binding = document2.readingNoteBinding;
@@ -16191,7 +16620,7 @@ var ReadingNoteLifecycle = class {
       const nextPath = movedNotePath(binding.notePath, oldPath, file.path);
       if (!nextPath) continue;
       const source = this.app.vault.getAbstractFileByPath(document2.filePath);
-      if (!(source instanceof import_obsidian22.TFile) || !isReadingNoteSource(source)) continue;
+      if (!(source instanceof import_obsidian24.TFile) || !isReadingNoteSource(source)) continue;
       this.sync.cancel(source.path);
       await this.store.mutateDocument(source, (latest) => ({
         ...latest,
@@ -16201,20 +16630,20 @@ var ReadingNoteLifecycle = class {
     }
   }
   async onNoteDeleted(file) {
-    if (!(file instanceof import_obsidian22.TFolder) && (!(file instanceof import_obsidian22.TFile) || file.extension.toLowerCase() !== "md")) return;
+    if (!(file instanceof import_obsidian24.TFolder) && (!(file instanceof import_obsidian24.TFile) || file.extension.toLowerCase() !== "md")) return;
     const documents = await this.store.getIndexedDocuments();
     for (const document2 of documents) {
       const binding = document2.readingNoteBinding;
       if (!binding || !movedNotePath(binding.notePath, file.path, file.path)) continue;
       const source = this.app.vault.getAbstractFileByPath(document2.filePath);
-      if (!(source instanceof import_obsidian22.TFile) || !isReadingNoteSource(source)) continue;
+      if (!(source instanceof import_obsidian24.TFile) || !isReadingNoteSource(source)) continue;
       this.sync.cancel(source.path);
       await this.store.mutateDocument(source, (latest) => ({
         ...latest,
         readingNoteBinding: latest.readingNoteBinding?.notePath === binding.notePath ? void 0 : latest.readingNoteBinding,
         lastModified: (/* @__PURE__ */ new Date()).toISOString()
       }));
-      new import_obsidian22.Notice(`\u9605\u8BFB\u7B14\u8BB0\u5DF2\u5220\u9664\uFF0C${source.basename} \u7684\u7ED1\u5B9A\u5DF2\u6E05\u9664\uFF1B\u4E0B\u6B21\u6279\u6CE8\u4F1A\u521B\u5EFA\u65B0\u7B14\u8BB0\uFF0C\u624B\u5199\u5185\u5BB9\u4E0D\u4F1A\u6062\u590D\u3002`);
+      new import_obsidian24.Notice(`\u9605\u8BFB\u7B14\u8BB0\u5DF2\u5220\u9664\uFF0C${source.basename} \u7684\u7ED1\u5B9A\u5DF2\u6E05\u9664\uFF1B\u4E0B\u6B21\u6279\u6CE8\u4F1A\u521B\u5EFA\u65B0\u7B14\u8BB0\uFF0C\u624B\u5199\u5185\u5BB9\u4E0D\u4F1A\u6062\u590D\u3002`);
     }
   }
   async onSourceRenamed(source, oldPath) {
@@ -16224,7 +16653,7 @@ var ReadingNoteLifecycle = class {
     const notePath = document2.readingNoteBinding?.notePath;
     if (!notePath) return;
     const note = this.app.vault.getAbstractFileByPath(notePath);
-    if (!(note instanceof import_obsidian22.TFile) || note.extension.toLowerCase() !== "md") {
+    if (!(note instanceof import_obsidian24.TFile) || note.extension.toLowerCase() !== "md") {
       throw new Error(`\u7ED1\u5B9A\u7684\u9605\u8BFB\u7B14\u8BB0\u4E0D\u5B58\u5728\uFF1A${notePath}`);
     }
     const projection = renderReadingNoteProjection(document2, this.getTags());
@@ -16414,7 +16843,7 @@ var YH_INKLIGHT_ICON = `
       stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
   </svg>
 `;
-var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
+var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
   constructor() {
     super(...arguments);
     this.settings = DEFAULT_SETTINGS;
@@ -16424,13 +16853,13 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
     this.annotationUndo = null;
   }
   async onload() {
-    (0, import_obsidian23.addIcon)("yh-inklight-icon", YH_INKLIGHT_ICON);
+    (0, import_obsidian25.addIcon)("yh-inklight-icon", YH_INKLIGHT_ICON);
     await this.loadSettings();
     this.epubDeviceProfileStore = new EpubDeviceProfileStore(
-      detectReaderDeviceClass(import_obsidian23.Platform, window.innerWidth),
+      detectReaderDeviceClass(import_obsidian25.Platform, window.innerWidth),
       this.getLocalStorage(),
       getEpubDeviceProfileStorageKey(this.manifest.id, this.app.vault.getName()),
-      (message) => new import_obsidian23.Notice(message, 7e3)
+      (message) => new import_obsidian25.Notice(message, 7e3)
     );
     const vaultKey = this.getLocalVaultKey();
     this.bookCoverCache = new BookCoverCache(vaultKey, this.getIndexedDb());
@@ -16465,7 +16894,13 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
         (profile) => this.updateEpubReadingProfile(profile),
         () => this.resetEpubReadingProfile(),
         this.bookCoverCache,
-        (path) => this.refreshReadingLibrary(path)
+        (path) => this.refreshReadingLibrary(path),
+        () => void this.activateSidebar(),
+        (path) => {
+          for (const panel of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
+            if (panel.view instanceof AnnotationSidebarView) panel.view.refreshChapterReview(path);
+          }
+        }
       )
     );
     try {
@@ -16496,7 +16931,9 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
         }
       })
     ]);
+    this.repair = new AnchorRepairView(this.app, this.store, (file) => this.refreshAnnotations(file));
     this.toolbar = new SelectionToolbar({
+      repair: this.repair,
       onHighlight: (color) => this.createHighlight(color),
       onComment: () => this.createComment(),
       onCopy: () => this.copySelection(),
@@ -16568,6 +17005,8 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
     this.registerMarkdownPostProcessor((element, context) => this.renderReadingHighlights(element, context));
   }
   onunload() {
+    this.health?.close();
+    this.repair?.dispose();
     this.readingNoteSync?.dispose();
     for (const pending2 of this.renameMigrationTimers.values()) window.clearTimeout(pending2.timer);
     this.renameMigrationTimers.clear();
@@ -16684,7 +17123,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
   async gotoPdfPage(pageNumber) {
     const ok = await this.pdfViewerAdapter.goToPage(pageNumber, { flash: true, block: "center" });
     if (!ok) {
-      new import_obsidian23.Notice(`\u672A\u627E\u5230\u7B2C ${pageNumber} \u9875`);
+      new import_obsidian25.Notice(`\u672A\u627E\u5230\u7B2C ${pageNumber} \u9875`);
     }
   }
   registerRibbonIcons() {
@@ -16697,6 +17136,20 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
     }).addClass("yh-library-ribbon");
   }
   registerCommands() {
+    this.addCommand({
+      id: "confirm-anchor-repair",
+      name: "\u7528\u9009\u533A\u91CD\u65B0\u5B9A\u4F4D\u5931\u8054\u6279\u6CE8",
+      checkCallback: (checking) => {
+        if (!this.repair.available()) return false;
+        if (!checking) void this.repair.confirmSelection();
+        return true;
+      }
+    });
+    this.addCommand({
+      id: "annotation-health",
+      name: "\u6279\u6CE8\u5065\u5EB7\u68C0\u67E5",
+      callback: () => this.showAnnotationHealth()
+    });
     this.addCommand({
       id: "epub-jump-back",
       name: "\u7535\u5B50\u4E66\uFF1A\u56DE\u5230\u8DF3\u8F6C\u524D",
@@ -16748,12 +17201,12 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
       name: "\u663E\u793A PDF \u76EE\u5F55",
       callback: async () => {
         if (!this.pdfLayer.isPdfActive()) {
-          new import_obsidian23.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A PDF \u6587\u4EF6");
+          new import_obsidian25.Notice("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A PDF \u6587\u4EF6");
           return;
         }
         const outline = await this.pdfLayer.getOutline();
         if (outline.length === 0) {
-          new import_obsidian23.Notice("\u8BE5 PDF \u6CA1\u6709\u76EE\u5F55");
+          new import_obsidian25.Notice("\u8BE5 PDF \u6CA1\u6709\u76EE\u5F55");
           return;
         }
         const lines = outline.map((item) => {
@@ -16761,7 +17214,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian23.Plugin {
           const children = item.children.filter((c2) => c2.pageNumber > 0).map((c2) => `  \u2514 ${c2.title} \u2192 p.${c2.pageNumber}`).join("\n");
           return `${item.title}${pageInfo}${children ? "\n" + children : ""}`;
         });
-        new import_obsidian23.Notice(`PDF \u76EE\u5F55\uFF08${outline.length} \u9879\uFF09\uFF1A
+        new import_obsidian25.Notice(`PDF \u76EE\u5F55\uFF08${outline.length} \u9879\uFF09\uFF1A
 ${lines.slice(0, 8).join("\n")}`);
       }
     });
@@ -16771,21 +17224,21 @@ ${lines.slice(0, 8).join("\n")}`);
       callback: async () => {
         try {
           const path = await this.store.testWriteAccess();
-          new import_obsidian23.Notice(`\u58A8\u5149\u6279\u6CE8\u5B58\u50A8\u53EF\u5199\uFF1A${path}`);
+          new import_obsidian25.Notice(`\u58A8\u5149\u6279\u6CE8\u5B58\u50A8\u53EF\u5199\uFF1A${path}`);
         } catch {
-          new import_obsidian23.Notice("\u58A8\u5149\u6279\u6CE8\u5B58\u50A8\u4E0D\u53EF\u5199\uFF0C\u8BF7\u68C0\u67E5 .obsidian-annotations \u76EE\u5F55\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\u3002");
+          new import_obsidian25.Notice("\u58A8\u5149\u6279\u6CE8\u5B58\u50A8\u4E0D\u53EF\u5199\uFF0C\u8BF7\u68C0\u67E5 .obsidian-annotations \u76EE\u5F55\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\u3002");
         }
       }
     });
   }
   async openCurrentReadingNote(file = this.app.workspace.getActiveFile()) {
     if (!file) {
-      new import_obsidian23.Notice("\u8BF7\u5148\u6253\u5F00 PDF \u6216\u7535\u5B50\u4E66\u6587\u4EF6");
+      new import_obsidian25.Notice("\u8BF7\u5148\u6253\u5F00 PDF \u6216\u7535\u5B50\u4E66\u6587\u4EF6");
       return;
     }
     if (file.path === this.lastOpenedReadingNote?.notePath) {
       const source = this.app.vault.getAbstractFileByPath(this.lastOpenedReadingNote.sourcePath);
-      if (source instanceof import_obsidian23.TFile) file = source;
+      if (source instanceof import_obsidian25.TFile) file = source;
     }
     try {
       const note = await this.readingNotes.openOrCreate(file, this.settings.readingNoteFolder);
@@ -16793,32 +17246,32 @@ ${lines.slice(0, 8).join("\n")}`);
       await this.app.workspace.getLeaf("tab").openFile(note);
       this.readingNoteSync.schedule(file, 0);
     } catch (error) {
-      new import_obsidian23.Notice(error instanceof Error ? error.message : "\u9605\u8BFB\u7B14\u8BB0\u6253\u5F00\u5931\u8D25");
+      new import_obsidian25.Notice(error instanceof Error ? error.message : "\u9605\u8BFB\u7B14\u8BB0\u6253\u5F00\u5931\u8D25");
       console.error("yh-inklight: reading note binding failed", error);
     }
   }
   async confirmCurrentReadingNoteBinding(file = this.app.workspace.getActiveFile()) {
     if (!file || !isReadingNoteSource(file)) {
-      new import_obsidian23.Notice("\u8BF7\u5148\u6253\u5F00 PDF \u6216\u7535\u5B50\u4E66\u6587\u4EF6");
+      new import_obsidian25.Notice("\u8BF7\u5148\u6253\u5F00 PDF \u6216\u7535\u5B50\u4E66\u6587\u4EF6");
       return;
     }
     try {
       const document2 = await this.store.getFreshDocument(file);
       const notePath = document2.readingNoteBinding?.notePath;
       const note = notePath ? this.app.vault.getAbstractFileByPath(notePath) : null;
-      if (!(note instanceof import_obsidian23.TFile)) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u53EF\u786E\u8BA4\u7684\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A");
+      if (!(note instanceof import_obsidian25.TFile)) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u53EF\u786E\u8BA4\u7684\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A");
       const identity = readReadingNoteIdentity(await this.app.vault.read(note));
       if (identity.sourcePath === file.path) {
-        new import_obsidian23.Notice("\u9605\u8BFB\u7B14\u8BB0\u6765\u6E90\u5DF2\u4E0E\u5F53\u524D\u6587\u4EF6\u4E00\u81F4");
+        new import_obsidian25.Notice("\u9605\u8BFB\u7B14\u8BB0\u6765\u6E90\u5DF2\u4E0E\u5F53\u524D\u6587\u4EF6\u4E00\u81F4");
         return;
       }
       const confirmed = await new ConfirmReadingNoteBindingModal(this.app, note.path, identity.sourcePath, file.path).openAndRead();
       if (!confirmed) return;
       await this.readingNotes.confirmSource(file);
       this.readingNoteSync.schedule(file, 0);
-      new import_obsidian23.Notice("\u5DF2\u786E\u8BA4\u9605\u8BFB\u7B14\u8BB0\u6765\u6E90\uFF0C\u6B63\u5728\u540C\u6B65\u6279\u6CE8");
+      new import_obsidian25.Notice("\u5DF2\u786E\u8BA4\u9605\u8BFB\u7B14\u8BB0\u6765\u6E90\uFF0C\u6B63\u5728\u540C\u6B65\u6279\u6CE8");
     } catch (error) {
-      new import_obsidian23.Notice(error instanceof Error ? error.message : "\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A\u786E\u8BA4\u5931\u8D25");
+      new import_obsidian25.Notice(error instanceof Error ? error.message : "\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A\u786E\u8BA4\u5931\u8D25");
       console.error("yh-inklight: reading note confirmation failed", error);
     }
   }
@@ -16829,11 +17282,11 @@ ${lines.slice(0, 8).join("\n")}`);
       }
       void this.readingNoteLifecycle.onNoteDeleted(file).catch((error) => {
         console.error("yh-inklight: reading note delete migration failed", error);
-        new import_obsidian23.Notice("\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A\u6E05\u7406\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5 sidecar \u72B6\u6001");
+        new import_obsidian25.Notice("\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A\u6E05\u7406\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5 sidecar \u72B6\u6001");
       });
-      if (file instanceof import_obsidian23.TFile && SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase())) {
+      if (file instanceof import_obsidian25.TFile && SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase())) {
         void this.bookCoverCache.remove(file.path);
-      } else if (file instanceof import_obsidian23.TFolder) {
+      } else if (file instanceof import_obsidian25.TFolder) {
         void this.bookCoverCache.removeUnder(file.path);
       }
     }));
@@ -16843,12 +17296,12 @@ ${lines.slice(0, 8).join("\n")}`);
       }
       void this.readingNoteLifecycle.onNoteRenamed(file, oldPath).catch((error) => {
         console.error("yh-inklight: reading note rename migration failed", error);
-        new import_obsidian23.Notice("\u9605\u8BFB\u7B14\u8BB0\u8DEF\u5F84\u8FC1\u79FB\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7ED1\u5B9A\u72B6\u6001");
+        new import_obsidian25.Notice("\u9605\u8BFB\u7B14\u8BB0\u8DEF\u5F84\u8FC1\u79FB\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7ED1\u5B9A\u72B6\u6001");
       });
       const oldExtension = oldPath.split(".").pop()?.toLowerCase() ?? "";
-      if (file instanceof import_obsidian23.TFile && SUPPORTED_BOOK_EXTENSIONS.includes(oldExtension)) {
+      if (file instanceof import_obsidian25.TFile && SUPPORTED_BOOK_EXTENSIONS.includes(oldExtension)) {
         void this.bookCoverCache.remove(oldPath);
-      } else if (file instanceof import_obsidian23.TFolder) {
+      } else if (file instanceof import_obsidian25.TFolder) {
         void this.bookCoverCache.removeUnder(oldPath);
       }
     }));
@@ -16863,7 +17316,7 @@ ${lines.slice(0, 8).join("\n")}`);
     });
     this.registerEvent(
       this.app.vault.on("modify", async (file) => {
-        if (!(file instanceof import_obsidian23.TFile) || file.extension !== "md") {
+        if (!(file instanceof import_obsidian25.TFile) || file.extension !== "md") {
           return;
         }
         const document2 = await this.store.getDocument(file);
@@ -16879,7 +17332,7 @@ ${lines.slice(0, 8).join("\n")}`);
     );
     this.registerEvent(
       this.app.vault.on("rename", async (file, oldPath) => {
-        if (!this.settings.migrateOnRename || !(file instanceof import_obsidian23.TFile)) {
+        if (!this.settings.migrateOnRename || !(file instanceof import_obsidian25.TFile)) {
           return;
         }
         const ext = file.extension.toLowerCase();
@@ -16903,7 +17356,7 @@ ${lines.slice(0, 8).join("\n")}`);
             await this.refreshAnnotations();
           } catch (error) {
             console.error("yh-inklight: file rename migration failed", error);
-            new import_obsidian23.Notice("\u6587\u4EF6\u6539\u540D\u540E\u7684\u6279\u6CE8\u6216\u9605\u8BFB\u7B14\u8BB0\u8FC1\u79FB\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u6765\u6E90\u94FE\u63A5");
+            new import_obsidian25.Notice("\u6587\u4EF6\u6539\u540D\u540E\u7684\u6279\u6CE8\u6216\u9605\u8BFB\u7B14\u8BB0\u8FC1\u79FB\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u6765\u6E90\u94FE\u63A5");
           }
         }, 100);
         this.renameMigrationTimers.set(file, { oldPath: firstOldPath, timer });
@@ -16911,7 +17364,7 @@ ${lines.slice(0, 8).join("\n")}`);
     );
     this.registerEvent(
       this.app.workspace.on("file-open", async (file) => {
-        if (file instanceof import_obsidian23.TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
+        if (file instanceof import_obsidian25.TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
           this.popover.hide();
           await this.store.getDocument(file);
           await this.refreshAnnotations();
@@ -16927,11 +17380,11 @@ ${lines.slice(0, 8).join("\n")}`);
     }
     const snapshot = await this.resolveSelection();
     if (!snapshot) {
-      new import_obsidian23.Notice("\u8BF7\u5148\u9009\u4E2D\u6587\u672C\u3002");
+      new import_obsidian25.Notice("\u8BF7\u5148\u9009\u4E2D\u6587\u672C\u3002");
       return;
     }
     const file = this.app.vault.getAbstractFileByPath(snapshot.filePath);
-    if (!(file instanceof import_obsidian23.TFile)) {
+    if (!(file instanceof import_obsidian25.TFile)) {
       return;
     }
     const highlight = {
@@ -16963,11 +17416,11 @@ ${lines.slice(0, 8).join("\n")}`);
     }
     const snapshot = await this.resolveSelection();
     if (!snapshot) {
-      new import_obsidian23.Notice("\u8BF7\u5148\u9009\u4E2D\u6587\u672C\u3002");
+      new import_obsidian25.Notice("\u8BF7\u5148\u9009\u4E2D\u6587\u672C\u3002");
       return;
     }
     const file = this.app.vault.getAbstractFileByPath(snapshot.filePath);
-    if (!(file instanceof import_obsidian23.TFile)) {
+    if (!(file instanceof import_obsidian25.TFile)) {
       return;
     }
     const note = await new CommentModal(this.app, this.settings.annotationTags, "", "").openAndRead();
@@ -16997,14 +17450,14 @@ ${lines.slice(0, 8).join("\n")}`);
   }
   async refreshActiveReadingViewHighlights(filePath) {
     const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof import_obsidian23.TFile)) {
+    if (!(file instanceof import_obsidian25.TFile)) {
       return;
     }
     const document2 = this.store.getCachedDocument(filePath) ?? await this.store.getDocument(file);
     const marks = [...document2.highlights, ...document2.comments].filter((item) => !item.orphaned);
     for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       const view = leaf.view;
-      if (!(view instanceof import_obsidian23.MarkdownView) || view.file?.path !== filePath) {
+      if (!(view instanceof import_obsidian25.MarkdownView) || view.file?.path !== filePath) {
         continue;
       }
       const previewRoot = findPreviewRoot(view);
@@ -17032,7 +17485,7 @@ ${lines.slice(0, 8).join("\n")}`);
       attr: { type: "button" }
     });
     message.appendChild(undoButton);
-    const notice = new import_obsidian23.Notice(message, 7e3);
+    const notice = new import_obsidian25.Notice(message, 7e3);
     const timer = window.setTimeout(() => {
       if (this.annotationUndo?.annotationId === annotationId) {
         this.annotationUndo = null;
@@ -17050,13 +17503,13 @@ ${lines.slice(0, 8).join("\n")}`);
     }
     this.clearAnnotationUndo();
     const file = this.app.vault.getAbstractFileByPath(pending2.filePath);
-    if (!(file instanceof import_obsidian23.TFile)) {
+    if (!(file instanceof import_obsidian25.TFile)) {
       return;
     }
     await this.store.removeAnnotation(file, pending2.annotationId);
     await this.refreshAnnotationPresentation(file);
     await this.refreshAnnotations();
-    new import_obsidian23.Notice(`\u5DF2\u64A4\u9500${pending2.label}`);
+    new import_obsidian25.Notice(`\u5DF2\u64A4\u9500${pending2.label}`);
   }
   clearAnnotationUndo() {
     if (!this.annotationUndo) {
@@ -17123,8 +17576,19 @@ ${lines.slice(0, 8).join("\n")}`);
     return null;
   }
   activeEditor() {
-    const view = this.app.workspace.getActiveViewOfType(import_obsidian23.MarkdownView);
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian25.MarkdownView);
     return view ? { editor: view.editor, file: view.file } : null;
+  }
+  showAnnotationHealth() {
+    this.health?.close();
+    this.health = new AnnotationHealth(this.app, this.store);
+    this.health.open();
+  }
+  chapterReader(path) {
+    for (const leaf of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
+      if (leaf.view instanceof EpubReaderView && leaf.view.file?.path === path) return leaf.view;
+    }
+    return void 0;
   }
   async activateSidebar() {
     const sourceFile = this.app.workspace.getActiveFile();
@@ -17163,13 +17627,13 @@ ${lines.slice(0, 8).join("\n")}`);
   }
   async copyAnnotationLink(filePath, annotationId) {
     await navigator.clipboard.writeText(this.annotationLinks.createUri(filePath, annotationId));
-    new import_obsidian23.Notice("\u5DF2\u590D\u5236\u6279\u6CE8\u94FE\u63A5");
+    new import_obsidian25.Notice("\u5DF2\u590D\u5236\u6279\u6CE8\u94FE\u63A5");
   }
   async openMarkdownAtAnchor(file, anchor, annotationId) {
     const leaf = this.app.workspace.getLeaf("tab");
     await leaf.openFile(file);
     this.app.workspace.revealLeaf(leaf);
-    const view = leaf.view instanceof import_obsidian23.MarkdownView ? leaf.view : this.app.workspace.getActiveViewOfType(import_obsidian23.MarkdownView);
+    const view = leaf.view instanceof import_obsidian25.MarkdownView ? leaf.view : this.app.workspace.getActiveViewOfType(import_obsidian25.MarkdownView);
     if (!view) {
       return false;
     }
@@ -17194,7 +17658,7 @@ ${lines.slice(0, 8).join("\n")}`);
       }
       await new Promise((resolve) => window.setTimeout(resolve, 100));
     }
-    new import_obsidian23.Notice("PDF \u9605\u8BFB\u89C6\u56FE\u672A\u80FD\u53CA\u65F6\u5C31\u7EEA");
+    new import_obsidian25.Notice("PDF \u9605\u8BFB\u89C6\u56FE\u672A\u80FD\u53CA\u65F6\u5C31\u7EEA");
     return false;
   }
   async openEpubAtAnchor(file, cfi, annotationId) {
@@ -17217,8 +17681,8 @@ ${lines.slice(0, 8).join("\n")}`);
    */
   async openEpubAtCfi(filePath, cfi) {
     const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof import_obsidian23.TFile) || !SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase())) {
-      new import_obsidian23.Notice("\u65E0\u6CD5\u627E\u5230\u5BF9\u5E94\u7684\u7535\u5B50\u4E66\u6587\u4EF6");
+    if (!(file instanceof import_obsidian25.TFile) || !SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase())) {
+      new import_obsidian25.Notice("\u65E0\u6CD5\u627E\u5230\u5BF9\u5E94\u7684\u7535\u5B50\u4E66\u6587\u4EF6");
       return;
     }
     await this.openEpubAtAnchor(file, cfi, "");
@@ -17241,14 +17705,14 @@ ${lines.slice(0, 8).join("\n")}`);
       }
       await new Promise((resolve) => window.setTimeout(resolve, 100));
     }
-    new import_obsidian23.Notice("\u7535\u5B50\u4E66\u9605\u8BFB\u89C6\u56FE\u672A\u80FD\u53CA\u65F6\u5C31\u7EEA");
+    new import_obsidian25.Notice("\u7535\u5B50\u4E66\u9605\u8BFB\u89C6\u56FE\u672A\u80FD\u53CA\u65F6\u5C31\u7EEA");
     return false;
   }
   copySelection() {
     const text = window.getSelection()?.toString() || this.activeEditor()?.editor.getSelection() || "";
     if (text) {
       navigator.clipboard.writeText(text);
-      new import_obsidian23.Notice("Copied selection");
+      new import_obsidian25.Notice("Copied selection");
     }
   }
   async handleAnnotationClick(event) {
@@ -17266,7 +17730,7 @@ ${lines.slice(0, 8).join("\n")}`);
     }
     const annotationId = mark.dataset.yhId;
     const file = this.app.workspace.getActiveFile();
-    if (!annotationId || !(file instanceof import_obsidian23.TFile)) {
+    if (!annotationId || !(file instanceof import_obsidian25.TFile)) {
       return;
     }
     const document2 = this.store.getCachedDocument(file.path) ?? await this.store.getDocument(file);
@@ -17293,7 +17757,7 @@ ${lines.slice(0, 8).join("\n")}`);
     }
     await sleep(100);
     const file = this.app.vault.getAbstractFileByPath(context.sourcePath);
-    if (!(file instanceof import_obsidian23.TFile)) {
+    if (!(file instanceof import_obsidian25.TFile)) {
       return;
     }
     const document2 = await this.store.getDocument(file);
@@ -17454,7 +17918,7 @@ function nthIndexOf(source, target, occurrenceIndex) {
   }
   return -1;
 }
-var ConfirmReadingNoteBindingModal = class extends import_obsidian23.Modal {
+var ConfirmReadingNoteBindingModal = class extends import_obsidian25.Modal {
   constructor(app, notePath, previousSource, nextSource) {
     super(app);
     this.notePath = notePath;
@@ -17488,7 +17952,7 @@ var ConfirmReadingNoteBindingModal = class extends import_obsidian23.Modal {
     this.contentEl.empty();
   }
 };
-var CommentModal = class extends import_obsidian23.Modal {
+var CommentModal = class extends import_obsidian25.Modal {
   constructor(app, tags, initialTitle, initialContent, initialTagId) {
     super(app);
     this.tags = tags;

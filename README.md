@@ -4,7 +4,9 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.7**: Open the reading library from the books icon in the left ribbon. Switch between annotations (批注) and the library (资料库) at the top of either panel.
+**0.24.11**: Review EPUB annotations by chapter, inspect annotation health on demand, and manually reattach disconnected Markdown annotations.
+
+Open the reading library from the books icon in the left ribbon. Switch between annotations (批注) and the library (资料库) at the top of either panel.
 
 ## Features
 
@@ -59,6 +61,13 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.11
+
+- Filter current EPUB cards by chapter alongside tags. Ambiguous or unavailable locations stay unassigned; unopened chapters are not parsed.
+- Run **批注健康检查** from the command palette or sidebar filters. This read-only check inspects indexed sidecars and bound notes, not the full text of every book.
+- On a disconnected Markdown card choose **重新定位**, select a passage in the same note in editing mode, then use the locate icon or **用选区重新定位失联批注**. Review both excerpts before saving. Undo is available for 15 seconds while the source and anchors remain unchanged.
+- Aligned selection controls across formats and clarified manual export versus synced reading note folders.
 
 ### 0.24.7
 

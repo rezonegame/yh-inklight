@@ -73,6 +73,7 @@ export interface FoliateViewHandle {
   goToFraction?: (fraction: number) => Promise<unknown> | unknown;
   getCFI?: (index: number, range?: Range | null) => string;
   resolveCFI?: (cfi: string) => unknown;
+  getProgressOf?: (index: number, range: Range) => { tocItem?: { href?: string } };
   init?: (options?: { lastLocation?: unknown; showTextStart?: boolean }) => Promise<unknown> | unknown;
   goToTextStart?: () => Promise<unknown> | unknown;
   prev?: (distance?: number) => Promise<unknown> | unknown;

@@ -83,7 +83,7 @@ export class AnnotationSettingsTab extends PluginSettingTab {
   }
 
   private renderExportSettings(): void {
-    new Setting(this.containerEl).setName("导出批注").setHeading();
+    new Setting(this.containerEl).setName("手动导出 · 批注摘要").setHeading();
     new Setting(this.containerEl)
       .setName("批注导出文件夹")
       .setDesc("仅影响之后导出的 Markdown 摘要。填写库内路径，输入 / 保存到库根目录；留空时单文件导出与原文同目录，全库导出到库根目录。")
@@ -105,10 +105,10 @@ export class AnnotationSettingsTab extends PluginSettingTab {
 
   private renderReadingNoteSettings(): void {
     const { containerEl } = this;
-    new Setting(containerEl).setName("阅读笔记").setHeading();
+    new Setting(containerEl).setName("自动同步 · 阅读笔记").setHeading();
     new Setting(containerEl)
       .setName("阅读笔记文件夹")
-      .setDesc("PDF 和电子书的阅读笔记默认保存位置。")
+      .setDesc("新建 PDF 和电子书阅读笔记时使用。已绑定的笔记仍在原位置同步，不影响手动导出的摘要。")
       .addText((text) => {
         text.setValue(this.plugin.settings.readingNoteFolder);
         new VaultFolderSuggest(this.app, text.inputEl);

@@ -9,6 +9,7 @@ import { setIcon } from "obsidian";
 import { ANNOTATION_COLORS, AnnotationColor, COLOR_LABELS } from "../storage/types";
 
 interface SelectionToolbarOptions {
+  repair?: { available(): boolean; confirmSelection(): Promise<void> };
   onHighlight: (color: AnnotationColor) => void;
   onComment: () => void;
   onCopy: () => void;
@@ -18,6 +19,7 @@ interface SelectionToolbarOptions {
 export class SelectionToolbar {
   private readonly element: HTMLElement;
   private visible = false;
+  private repairButton?: HTMLButtonElement;
   private readonly handleMouseUp = (): void => {
     window.setTimeout(() => this.showForSelection(), 0);
   };
@@ -48,8 +50,10 @@ export class SelectionToolbar {
       return;
     }
 
+    this.repairButton?.toggleClass("yh-repair-hidden", !this.options.repair?.available());
     const rect = range.getBoundingClientRect();
-    this.element.style.left = `${Math.max(8, rect.left + rect.width / 2)}px`;
+    const half = this.element.offsetWidth / 2 + 8;
+    this.element.style.left = `${Math.max(half, Math.min(window.innerWidth - half, rect.left + rect.width / 2))}px`;
     this.element.style.top = `${Math.max(8, rect.top - 46)}px`;
     this.element.toggleClass("is-visible", true);
     this.visible = true;
@@ -71,6 +75,7 @@ export class SelectionToolbar {
         attr: {
           type: "button",
           "aria-label": `高亮 ${COLOR_LABELS[color]}`,
+          title: `高亮 ${COLOR_LABELS[color]}`,
           "data-yh-color": color,
         },
       });
@@ -79,7 +84,12 @@ export class SelectionToolbar {
 
     this.element.createDiv({ cls: "yh-toolbar-sep" });
 
-    const commentButton = this.iconButton("添加便签", "message-square");
+    if (this.options.repair) {
+      const button = this.repairButton = this.iconButton("用选区重新定位失联批注", "locate");
+      button.addEventListener("mousedown", event => event.preventDefault());
+      button.onclick = () => { void this.options.repair?.confirmSelection(); this.hide(); };
+    }
+    const commentButton = this.iconButton("添加批注", "message-square");
     commentButton.addEventListener("click", () => this.options.onComment());
 
     const copyButton = this.iconButton("复制", "copy");

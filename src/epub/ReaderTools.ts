@@ -43,3 +43,29 @@ export function rememberJump(stack: string[], cfi: string) {
 	stack.push(cfi);
 	if (stack.length > 20) stack.shift();
 }
+
+type ChapterTarget = { index: number; anchor?: (doc: Document) => Range };
+export type ReviewSection = { key: string; label: string };
+
+// Never load another spine item for review. Fragment boundaries need a live range.
+export function reviewSection(rows: Chapter[], target: ChapterTarget, doc: Document | undefined,
+  hrefAt: (point: Range) => string | undefined): ReviewSection | null {
+  if (!Number.isInteger(target.index) || target.index < 0) return null;
+  const candidates = rows.filter(row => row.spineIndex === target.index && row.href);
+  if (!candidates.length) return null;
+  let row = candidates[0];
+  if (candidates.length > 1 || row.href.includes("#")) {
+    if (!doc || !target.anchor) return null;
+    const range = target.anchor(doc);
+    const start = range.cloneRange(), end = range.cloneRange();
+    start.collapse(true);
+    end.collapse(false);
+    const href = hrefAt(start);
+    if (!href || href !== hrefAt(end)) return null;
+    const matches = candidates.filter(r => r.href === href);
+    if (matches.length !== 1) return null;
+    row = matches[0];
+  }
+  const index = rows.indexOf(row);
+  return { key: row.href, label: (index + 1) + ". " + row.label };
+}

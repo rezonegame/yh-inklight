@@ -10,7 +10,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
-import { chapters, Chapter, currentChapterIndex, matchingChapters, rememberJump } from "./ReaderTools";
+import { chapters, Chapter, currentChapterIndex, matchingChapters, rememberJump, reviewSection, ReviewSection } from "./ReaderTools";
 import { EpubPreviews } from "./EpubPreviews";
 import { FileView, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 
@@ -154,6 +154,25 @@ export class EpubReaderView extends FileView {
 	// ---- 状态 ----
 
 	private outline: Chapter[] = [];
+	private reviewCache = new Map<string, ReviewSection | null>();
+
+	reviewChapter(cfi: string): ReviewSection | null {
+		const view = this.foliateView;
+		if (!view?.resolveCFI || !cfi?.startsWith("epubcfi(") || !cfi.includes("!")) return null;
+		const cached = this.reviewCache.get(cfi);
+		if (cached !== undefined) return cached;
+		try {
+			const target = view.resolveCFI(cfi) as { index: number; anchor?: (doc: Document) => Range };
+			const doc = view.renderer?.getContents?.().find(item => item.index === target.index)?.doc;
+			const result = reviewSection(this.outline, target, doc ?? undefined,
+				range => view.getProgressOf?.(target.index, range)?.tocItem?.href);
+			this.reviewCache.set(cfi, result);
+			return result;
+		} catch {
+			this.reviewCache.set(cfi, null);
+			return null;
+		}
+	}
 	private currentHref = "";
 	private chapterButtons: HTMLButtonElement[] = [];
 	private activeChapter?: HTMLButtonElement;
@@ -223,6 +242,8 @@ export class EpubReaderView extends FileView {
 		resetReadingProfile: () => Promise<EpubReadingProfile>,
 		coverCache: BookCoverCache,
 		refreshLibrary: (path: string) => void,
+		private readonly openOverview?: () => void,
+		private readonly reviewReady?: (path: string) => void,
 	) {
 		super(leaf);
 		this.store = store;
@@ -731,7 +752,7 @@ export class EpubReaderView extends FileView {
 
 	/**
 	 * 在指定位置显示浮动上下文菜单。
-	 * 包含 5 色画线圆点、标注按钮和 AI 按钮（预留）。
+	 * 与 Markdown、PDF 共用高亮颜色顺序及批注、复制和总览操作。
 	 *
 	 * @param left - 菜单左侧像素位置（相对于视口）
 	 * @param top - 菜单顶部像素位置（相对于视口）
@@ -750,8 +771,8 @@ export class EpubReaderView extends FileView {
 				cls: `yh-epub-context-dot yh-dot--${color}`,
 				attr: {
 					type: "button",
-					title: COLOR_LABELS[color],
-					"aria-label": `${COLOR_LABELS[color]}画线`,
+					title: `高亮 ${COLOR_LABELS[color]}`,
+					"aria-label": `高亮 ${COLOR_LABELS[color]}`,
 				},
 			});
 			dot.style.background = EPUB_COLOR_MAP[color];
@@ -761,22 +782,26 @@ export class EpubReaderView extends FileView {
 			});
 		}
 
-		const noteBtn = menu.createEl("button", {
-			cls: "yh-epub-context-note-btn",
-			attr: { type: "button", title: "添加标注" },
-			text: "\u{1F4DD}",
-		});
-		noteBtn.addEventListener("click", () => {
-			void this.openNoteModal(cfiRange, text);
-			this.dismissContextMenu();
-		});
+		menu.createDiv({ cls: "yh-toolbar-sep" });
+		const action = (label: string, icon: string, run: () => void) => {
+			const button = menu.createEl("button", {
+				cls: "yh-toolbar-action yh-epub-context-note-btn",
+				attr: { type: "button", title: label, "aria-label": label },
+			});
+			setIcon(button, icon);
+			button.onclick = () => { this.dismissContextMenu(); run(); };
+		};
+		action("添加批注", "message-square", () => void this.openNoteModal(cfiRange, text));
+		action("复制", "copy", () => void navigator.clipboard.writeText(text).then(
+			() => new Notice("已复制"), () => new Notice("复制失败")));
+		if (this.openOverview) action("打开总览", "list", this.openOverview);
 
-		const clampedLeft = Math.max(8, Math.min(left, window.innerWidth - 260));
-		const clampedTop = Math.max(8, Math.min(top + 8, window.innerHeight - 48));
+		document.body.appendChild(menu);
+		const clampedLeft = Math.max(8, Math.min(left, window.innerWidth - menu.offsetWidth - 8));
+		const clampedTop = Math.max(8, Math.min(top + 8, window.innerHeight - menu.offsetHeight - 8));
 		menu.style.left = `${clampedLeft}px`;
 		menu.style.top = `${clampedTop}px`;
 
-		document.body.appendChild(menu);
 		this.contextMenuEl = menu;
 
 		// 点击菜单外部关闭（立即响应，不等 8 秒）
@@ -1478,6 +1503,7 @@ export class EpubReaderView extends FileView {
 		this.currentLoadedDoc = null;
 		this.jumps.length = 0;
 		this.navigating = false;
+		this.reviewCache.clear();
 		this.outline = [];
 		this.tocEntries = [];
 		this.chapterButtons = [];
@@ -1530,6 +1556,9 @@ export class EpubReaderView extends FileView {
 		}
 		const index = typeof detail.index === "number" ? detail.index : this.currentSectionIndex;
 		this.currentLoadedDoc = doc;
+		// Deferred fragment lookups are retryable once their section is available.
+		for (const [key, result] of this.reviewCache) if (!result) this.reviewCache.delete(key);
+		if (this.file) this.reviewReady?.(this.file.path);
 		stripScriptsFromDocument(doc);
 		void inlineBlockedStylesheets({ document: doc });
 		this.previews.attach(this.app, doc, this.currentEinkMode);

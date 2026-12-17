@@ -275,6 +275,12 @@ async function engineTests(capture?: (name: string) => Promise<void>) {
     await reader.jump("one#b");
     await delay(150);
     assert(reader.currentHref === "one#b" && reader.canJumpBack(), "fragment jump failed: " + reader.currentHref + " " + reader.jumps.length);
+    const doc = view.renderer.getContents()[0].doc;
+    const selected = doc.createRange();
+    selected.selectNodeContents(doc.querySelector("#b + p"));
+    assert(reader.reviewChapter(view.getCFI(0, selected))?.key === "one#b", "fragment review misclassified");
+    selected.setStart(doc.querySelector("#a + p").firstChild, 0);
+    assert(reader.reviewChapter(view.getCFI(0, selected)) === null, "cross-chapter review guessed");
     await capture?.("u1-toc");
     reader.jumpBack();
     await delay(350);

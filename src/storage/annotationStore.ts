@@ -1,14 +1,16 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
- * [OUTPUT]: 对外提供 AnnotationStore，负责批注 sidecar、索引、缓存与阅读笔记绑定；支持可选导出目录和同名文件保护
+ * [OUTPUT]: 对外提供 AnnotationStore，负责批注 sidecar、索引、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
  * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 import { App, normalizePath, Notice, TFile, TFolder } from "obsidian";
 
+import { assertReadingNoteIdentity } from "../readingNotes/readingNoteIdentity";
 import { createAnnotationUri } from "../links/annotationLink";
 import { AnnotationTagDefinition, resolveAnnotationTag } from "../tags/tagDomain";
+import { AnchorChange, applyRepair } from "./anchorRepair";
 import { mergeAnnotationDocuments } from "./documentMerge";
 import { normalizeExportFolder } from "./exportDestination";
 import {
@@ -140,6 +142,48 @@ export class AnnotationStore {
     return this.getDocument(file);
   }
 
+  // Diagnostics deliberately bypass getDocument, which may hash an unopened book.
+  async *inspectAnnotations(signal: AbortSignal, loaded: ReadonlySet<string>) {
+    if (signal.aborted || !await this.app.vault.adapter.exists(INDEX_PATH)) return;
+    const index = await this.readExistingJson<unknown>(INDEX_PATH);
+    if (!isAnnotationIndex(index)) throw new Error("索引格式异常");
+    const paths = Object.keys(index.files);
+    for (let i = 0; i < paths.length; i++) {
+      if (signal.aborted) return;
+      const path = paths[i];
+      const issues: { reason: string; excerpt: string; id?: string }[] = [];
+      const exists = this.app.vault.getAbstractFileByPath(path) instanceof TFile;
+      if (!exists) issues.push({ reason: "来源缺失", excerpt: "请核对来源文件路径" });
+      try {
+        const raw = await this.readExistingJson<FileAnnotationDocument>(this.toSidecarPath(path));
+        if (raw.filePath !== path) throw new Error("来源不匹配");
+        const doc = this.normalizeDocument(raw, path);
+        const marks = [...doc.highlights, ...doc.comments, ...doc.pdfHighlights, ...doc.pdfComments,
+          ...doc.epubHighlights, ...doc.epubComments];
+        for (const mark of marks) {
+          if (mark.orphaned) issues.push({ reason: "已标记失联", id: mark.id, excerpt: mark.anchor.selectedText.slice(0, 160) });
+        }
+        if (exists && marks.some(m => !m.orphaned)) {
+          issues.push({ reason: loaded.has(path) ? "锚点尚未验证" : "来源暂未加载",
+            excerpt: "未重新核对正文 · " + marks.filter(m => !m.orphaned).length + " 条" });
+        }
+        const notePath = doc.readingNoteBinding?.notePath;
+        if (notePath && !signal.aborted) {
+          const note = this.app.vault.getAbstractFileByPath(notePath);
+          if (!(note instanceof TFile) || note.extension !== "md") {
+            issues.push({ reason: "绑定笔记缺失", excerpt: notePath });
+          } else {
+            try { assertReadingNoteIdentity(await this.app.vault.read(note), path); }
+            catch { issues.push({ reason: "笔记来源或受管区异常", excerpt: notePath }); }
+          }
+        }
+      } catch { issues.push({ reason: "批注文件缺失或异常", excerpt: "检查 sidecar 和备份" }); }
+      if (signal.aborted) return;
+      yield { path, issues, completed: i + 1, total: paths.length };
+      if ((i + 1) % 10 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  }
+
   async getIndexedDocuments(): Promise<FileAnnotationDocument[]> {
     const documents: FileAnnotationDocument[] = [];
     const filePaths = Object.keys(this.index.files).sort((left, right) => left.localeCompare(right));
@@ -171,6 +215,40 @@ export class AnnotationStore {
 
   async getFreshDocument(file: TFile): Promise<FileAnnotationDocument> {
     return this.readDocumentFromDisk(file);
+  }
+
+  async repairAnchors(file: TFile, change: AnchorChange, source: string, valid: () => boolean): Promise<void> {
+    await this.enqueueDocument(change.path, async () => {
+      const vault = this.app.vault;
+      const adapter = vault.adapter;
+      const path = this.toSidecarPath(change.path);
+      const check = () => {
+        if (file.extension !== "md" || file.path !== change.path || vault.getAbstractFileByPath(change.path) !== file || !valid())
+          throw new Error("来源或编辑内容已变化，操作已停止");
+      };
+      check();
+      const raw = await adapter.read(path);
+      const disk = JSON.parse(raw) as FileAnnotationDocument;
+      const next = applyRepair(disk, change);
+      if ((await vault.read(file)).replace(/\r\n?/g, "\n") !== source) throw new Error("原文已变化，请保存后重试");
+      check();
+      const backup = this.toBackupPath(path);
+      await adapter.write(backup, raw);
+      if (await adapter.read(backup) !== raw) throw new Error("备份校验失败");
+      const mtime = file.stat.mtime;
+      if ((await vault.read(file)).replace(/\r\n?/g, "\n") !== source) throw new Error("原文已变化");
+      const content = JSON.stringify(next, null, 2);
+      await adapter.process(path, latest => {
+        check();
+        if (latest !== raw || file.stat.mtime !== mtime) throw new Error("文件已变化，请重新确认");
+        return content;
+      });
+      this.documents.delete(this.toCacheKey(file.path));
+      this.changeVersion++;
+      if (await adapter.read(path) !== content) throw new Error("写入后内容已变化，请重新检查");
+      // Counts, timestamps and file hash are unchanged, so the index stays untouched.
+      this.documents.set(this.toCacheKey(file.path), this.normalizeDocument(next, file.path));
+    });
   }
 
   async saveDocument(document: FileAnnotationDocument): Promise<void> {

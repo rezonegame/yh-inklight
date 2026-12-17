@@ -37,7 +37,7 @@ export const ANNOTATION_SIDEBAR_VIEW = "yh-inklight-sidebar";
 type AnnotationKind = "highlight" | "note";
 type AnnotationMode = "md" | "pdf" | "epub";
 type AnnotationScope = "current" | "all";
-type TypeFilter = "all" | AnnotationKind;
+type TypeFilter = "all" | "orphaned" | AnnotationKind;
 type TagFilter = "__all__" | "__untagged__" | string;
 
 const ALL_TAGS_FILTER = "__all__";
@@ -86,6 +86,8 @@ export class AnnotationSidebarView extends ItemView {
   private annotationScope: AnnotationScope = "current";
   private query = "";
   private color: AnnotationColor | "all" = "all";
+  private chapter = "";
+  private chapterKeys = new Map<string, string>();
   private type: TypeFilter = "all";
   private tag: TagFilter = ALL_TAGS_FILTER;
   private sort: AnnotationSortMode = "document";
@@ -119,7 +121,7 @@ export class AnnotationSidebarView extends ItemView {
 
   setSourceFile(file: TFile | null): void {
     if (file && (file.extension === "md" || isReadingNoteSource(file))) {
-      if (this.sourcePath !== file.path) this.page = 0;
+      if (this.sourcePath !== file.path) { this.page = 0; this.chapter = ""; }
       this.sourcePath = file.path;
     }
   }
@@ -182,6 +184,12 @@ export class AnnotationSidebarView extends ItemView {
     return result;
   }
 
+  refreshChapterReview(path: string): void {
+    if (this.sourcePath === path && this.annotationScope === "current" && path.toLowerCase().endsWith(".epub")) {
+      this.requestRender();
+    }
+  }
+
   requestRender(): void {
     if (this.closed) return;
     if (this.renderTimer !== null) {
@@ -221,7 +229,7 @@ export class AnnotationSidebarView extends ItemView {
     const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
     const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
     const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件` : "当前文件";
-    container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · 筛选 ${cards.length}` });
+    container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · ${this.chapter ? "章节内 " : "筛选 "}${cards.length}` });
 
     const list = container.createDiv({ cls: "yh-ov-list" });
     this.renderPage(list, cards);
@@ -252,6 +260,7 @@ export class AnnotationSidebarView extends ItemView {
     if (this.closed || token !== this.renderToken || this.sourceFile()?.path !== file?.path) return;
     const tagSelect = root.querySelector<HTMLSelectElement>(".yh-ov-tag-filter");
     if (tagSelect) this.updateTagOptions(tagSelect, rawCards);
+    this.updateChapterOptions(root, rawCards);
     const cards = this.filterCards(rawCards);
 
     const scrollTop = list.scrollTop;
@@ -263,7 +272,7 @@ export class AnnotationSidebarView extends ItemView {
       const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
       const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
       const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件` : "当前文件";
-      countEl.textContent = `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · 筛选 ${cards.length}`;
+      countEl.textContent = `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · ${this.chapter ? "章节内 " : "筛选 "}${cards.length}`;
     }
   }
 
@@ -561,7 +570,7 @@ export class AnnotationSidebarView extends ItemView {
       attr: { type: "button", title: "筛选", "aria-label": "展开或收起筛选" },
     });
     setIcon(filterButton, "filter");
-    filterButton.toggleClass("is-active", this.filtersOpen);
+    filterButton.toggleClass("is-active", this.filtersOpen || !!this.chapter);
     filterButton.setAttribute("aria-expanded", String(this.filtersOpen));
 
     const filterRow = container.createDiv({ cls: "yh-ov-filter-row" });
@@ -571,7 +580,7 @@ export class AnnotationSidebarView extends ItemView {
       this.filtersOpen = !this.filtersOpen;
       filterRow.toggleClass("is-open", this.filtersOpen);
       container.toggleClass("has-filters", this.filtersOpen);
-      filterButton.toggleClass("is-active", this.filtersOpen);
+      filterButton.toggleClass("is-active", this.filtersOpen || !!this.chapter);
       filterButton.setAttribute("aria-expanded", String(this.filtersOpen));
     });
     const color = filterRow.createEl("select", { cls: "yh-filter-select" });
@@ -586,10 +595,11 @@ export class AnnotationSidebarView extends ItemView {
       await this.refreshList();
     });
 
-    const type = filterRow.createEl("select", { cls: "yh-filter-select" });
+    const type = filterRow.createEl("select", { cls: "yh-filter-select", attr: { "aria-label": "批注类型" } });
     type.createEl("option", { text: "全部类型", value: "all" });
     type.createEl("option", { text: "高亮", value: "highlight" });
     type.createEl("option", { text: "笔记", value: "note" });
+    type.createEl("option", { text: "已失联", value: "orphaned" });
     type.value = this.type;
     type.addEventListener("change", async () => {
       this.type = type.value as TypeFilter;
@@ -613,11 +623,57 @@ export class AnnotationSidebarView extends ItemView {
     exportFormat.createEl("option", { text: "默认摘要", value: "summary" });
     exportFormat.createEl("option", { text: "按颜色分组", value: "by-color" });
     exportFormat.createEl("option", { text: "只导出笔记", value: "notes-only" });
+    this.updateChapterOptions(container, cards);
+    const health = filterRow.createEl("button", { cls: "yh-health-action", text: "批注健康检查", attr: { type: "button" } });
+    health.onclick = () => this.plugin.showAnnotationHealth();
     exportFormat.value = this.exportFormat;
     exportFormat.addEventListener("change", async () => {
       this.exportFormat = exportFormat.value as AnnotationExportFormat;
       await this.render();
     });
+  }
+
+  private updateChapterOptions(root: Element, cards: SidebarCard[]): void {
+    const source = this.sourcePath;
+    let select = root.querySelector<HTMLSelectElement>(".yh-review-chapter");
+    this.chapterKeys.clear();
+    if (this.annotationScope !== "current" || !source?.toLowerCase().endsWith(".epub")) {
+      this.chapter = "";
+      select?.remove();
+      return;
+    }
+    const reader = this.plugin.chapterReader(source);
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const card of cards) {
+      if (card.mode !== "epub") continue;
+      const section = reader?.reviewChapter(card.cfiRange ?? "");
+      const key = section?.key ?? "";
+      this.chapterKeys.set(card.id, key);
+      const group = counts.get(key) ?? { label: section?.label ?? "未定位", count: 0 };
+      group.count++;
+      counts.set(key, group);
+    }
+    if (!select) {
+      select = root.querySelector<HTMLElement>(".yh-ov-filter-row")!.createEl("select", { cls: "yh-filter-select yh-review-chapter", attr: { "aria-label": "章节回顾" } });
+      select.addEventListener("change", () => {
+        this.chapter = select!.value;
+        root.querySelector(".yh-ov-search-row button")?.toggleClass("is-active", !!this.chapter || this.filtersOpen);
+        this.page = 0;
+        void this.refreshList();
+      });
+    }
+    const options = [["", "全部章节（" + this.chapterKeys.size + "）"]];
+    for (const [key, group] of [...counts].sort((a,b) => a[1].label.localeCompare(b[1].label, "zh", { numeric: true }))) {
+      options.push(["chapter:" + key, group.label + "（" + group.count + "）"]);
+    }
+    if (this.chapter && !options.some(([key]) => key === this.chapter)) options.push([this.chapter, "当前章节（0）"]);
+    const signature = JSON.stringify(options);
+    if (select.dataset.options !== signature) {
+      select.empty();
+      for (const [value, text] of options) select.createEl("option", { value, text });
+      select.dataset.options = signature;
+    }
+    select.value = this.chapter;
   }
 
   private updateTagOptions(select: HTMLSelectElement, cards: SidebarCard[]): void {
@@ -643,6 +699,7 @@ export class AnnotationSidebarView extends ItemView {
     head.createSpan({ cls: `yh-ov-label yh-label--${cardData.color}`, text: COLOR_LABELS[cardData.color] });
     head.createSpan({ cls: "yh-ov-meta", text: cardData.mode === "md" ? "Markdown" : cardData.mode === "pdf" ? "PDF" : "EPUB" });
     head.createSpan({ cls: "yh-ov-dot", text: "·" });
+    if (cardData.orphaned) head.createSpan({ cls: "yh-health-warning", text: "已失联" });
     const resolvedTag = this.cardTag(cardData);
     const tag = head.createSpan({ cls: "yh-ov-tag", text: resolvedTag?.name ?? "未分类" });
     if (resolvedTag) {
@@ -712,9 +769,16 @@ export class AnnotationSidebarView extends ItemView {
       text: "跳转",
       attr: { type: "button", "data-action": "jump" },
     });
+    const repair = cardData.mode === "md" && cardData.orphaned;
+    if (repair) jump.setText("重新定位");
     jump.disabled = !file;
     jump.addEventListener("click", () => {
       if (file) {
+        if (repair) {
+          this.plugin.repair.start(file, cardData.id);
+          if (Platform.isMobile) this.app.workspace.rightSplit.collapse();
+          return;
+        }
         this.jumpTo(file, cardData.startOffset, cardData.pageNumber, cardData.mode, cardData.cfiRange);
       }
     });
@@ -1006,8 +1070,10 @@ export class AnnotationSidebarView extends ItemView {
 
   private filterCards(cards: SidebarCard[]): SidebarCard[] {
     return cards
+      .filter(card => !this.chapter || (card.mode === "epub" && this.chapter === "chapter:" + this.chapterKeys.get(card.id)))
       .filter((card) => this.color === "all" || card.color === this.color)
       .filter((card) => {
+        if (this.type === "orphaned") return !!card.orphaned;
         if (this.type === "all") {
           return true;
         }
@@ -1065,7 +1131,7 @@ export class AnnotationSidebarView extends ItemView {
     exportButton.disabled = this.annotationScope === "current" && !file;
     exportButton.addEventListener("click", async event => {
       const state = () => JSON.stringify([this.annotationScope, this.annotationScope === "current" ? this.sourceFile()?.path : "",
-        this.query, this.color, this.type, this.tag, this.exportFormat, this.plugin.settings.exportFolder, this.plugin.store.version]);
+        this.query, this.chapter, this.color, this.type, this.tag, this.exportFormat, this.plugin.settings.exportFolder, this.plugin.store.version]);
       const snapshot = state();
       const valid = () => !this.closed && snapshot === state() && (this.annotationScope === "all" || (!!file && this.sourceFile()?.path === file.path));
       const folder = this.plugin.settings.exportFolder;
@@ -1082,7 +1148,7 @@ export class AnnotationSidebarView extends ItemView {
         } catch (error) { fail(error); }
         finally { exportButton.disabled = false; }
       };
-      if (!this.query && this.color === "all" && this.type === "all" && this.tag === ALL_TAGS_FILTER) {
+      if (!this.query && !this.chapter && this.color === "all" && this.type === "all" && this.tag === ALL_TAGS_FILTER) {
         await run(full);
         return;
       }
