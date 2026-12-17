@@ -1,41 +1,19 @@
-# yh-InkLight Community Directory Submission Checklist
+# yh-InkLight stable release checklist
 
-Submit through https://community.obsidian.md/account/plugins/new.
-Official guide: https://docs.obsidian.md/plugins/releasing/submit-plugin.
+The plugin is [listed in Obsidian Community plugins](https://obsidian.md/plugins?id=yh-inklight). Use that directory for public installs, updates and user acceptance. GitHub Releases hosts artifacts. Do not start a BRAT channel or publish test tags. Documentation-only changes do not need a version bump, tag or release.
 
-## Repository and manifest
+## Before tagging
 
-- [ ] Keep the plugin ID `yh-inklight` stable.
-- [ ] Use the Basic Latin display name `yh-InkLight`.
-- [ ] Keep the short description under 250 characters and end it with a period.
-- [ ] Set `minAppVersion` to a supported version; release 0.23.5 requires 1.7.2.
-- [ ] Keep `isDesktopOnly` consistent with the runtime APIs and tested devices.
-- [ ] Include README.md, LICENSE, source files, and third-party attribution.
-- [ ] Disclose any remote services, account/payment requirements, or access outside the vault.
-- [ ] Commit the current manifest on the repository's default branch.
+- [ ] Fast-forward local main to origin/main without rewriting history. Check for unrelated changes and existing tags.
+- [ ] Keep the ID `yh-inklight` and name `yh-InkLight` stable. Review minimum app version, mobile support, disclosures, license and attribution.
+- [ ] Update both READMEs, release notes, manifest.json, package.json, package-lock.json and versions.json together.
+- [ ] Run `npm ci`, `npm run verify`, `npm run build` and `git diff --check`. Confirm the committed main.js matches the production build.
+- [ ] Test the production files in an isolated vault before release. Record Markdown, PDF, EPUB, mobile and data safety checks, including anything not tested.
+- [ ] Verify the release commit on main and the three-platform Build Check before pushing the exact annotated version tag (no v prefix).
 
-## Validation and release
+## Publish and verify
 
-- [ ] Run `npm run verify` (tests, type check, release metadata).
-- [ ] Run `npm run build` and confirm the committed main.js matches the production bundle.
-- [ ] Match manifest.json, package.json, package-lock.json, and versions.json metadata.
-- [ ] Create a non-draft GitHub release whose tag exactly matches the manifest version, without a `v` prefix.
-- [ ] Attach main.js, manifest.json, and styles.css individually.
-- [ ] Test the release in a separate vault, including Markdown, PDF, EPUB, and mobile behavior.
-
-## Community directory submission
-
-- [ ] Sign in with the Obsidian account that will maintain this plugin.
-- [ ] Connect the GitHub repository owner's account; verify `Connected as rezonegame`.
-- [ ] Choose Plugins -> New plugin and enter https://github.com/rezonegame/yh-inklight.
-- [ ] Select the owner and acknowledge the developer policies and maintenance commitment.
-- [ ] Submit and inspect the manifest, assets, source, and build review results.
-- [ ] Resolve errors in a new incremented release. Warnings are recommendations to address.
-- [ ] Use Review branch for a preview scan when available.
-- [ ] Complete the listing and publish once installation-blocking errors are resolved.
-
-## After submission
-
-- [ ] Keep listing descriptions, categories, and screenshots accurate.
-- [ ] Publish future updates as GitHub releases; initial submission does not need to be repeated.
-- [ ] Use the management page's Check for new releases or Request review when needed.
+- [ ] Confirm the release workflow succeeded. Verify a public, non-draft, non-prerelease GitHub Release with separate main.js, manifest.json and styles.css assets. Check their hashes against the release commit and verify the manifest ID and version.
+- [ ] Keep the existing listing. If the update is not visible, check the developer dashboard and review status. Do not resubmit the plugin or switch distribution channels.
+- [ ] Record store availability separately from publication. Verify the version installed through Community plugins, then wait for user acceptance before advancing the roadmap.
+- [ ] Preserve old tags and assets. For regressions, stop rollout work and publish a verified patch with a new version. Never rewrite an existing release.

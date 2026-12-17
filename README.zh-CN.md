@@ -55,18 +55,13 @@ yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, a
 
 ---
 
-## 🚀 安装
+## 安装与更新
 
-### 通过 BRAT（推荐）
-1. 安装 [BRAT](https://github.com/TfTHacker/obsidian42-brat) 插件
-2. BRAT → Add Plugin → 填入仓库地址：`rezonegame/yh-inklight`
-3. 安装后启用「yh-InkLight」
-4. **重要**：更新后请**完全退出 Obsidian 再重开**（不是 reload 插件）
+**安装**：打开 [Obsidian 官方社区插件商店](https://obsidian.md/plugins?id=yh-inklight)，或在「设置 → 第三方插件 → 浏览」中搜索 **yh-InkLight**，安装并启用。
 
-### 手动
-1. 从 [Releases](https://github.com/rezonegame/yh-inklight/releases) 下载 `main.js`、`manifest.json`、`styles.css`
-2. 放入 `<vault>/.obsidian/plugins/yh-inklight/`
-3. 设置 → 第三方插件 → 启用「yh-InkLight」
+**更新**：在「设置 → 第三方插件」中检查更新，找到 **yh-InkLight** 并更新。正式版通过官方社区插件商店分发，无需额外的更新插件。更新 EPUB 阅读引擎后，请完全退出并重启 Obsidian。
+
+[GitHub Releases](https://github.com/rezonegame/yh-inklight/releases) 保留各版本的发布文件和更新记录。
 
 ### 打开 EPUB 的前置条件
 - 设置 → 文件与链接 → 开启**「检测所有文件扩展名」**

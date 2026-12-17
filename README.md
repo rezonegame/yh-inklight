@@ -17,25 +17,11 @@ Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 - **Return to source:** exported annotations use `obsidian://inklight` links to return to the relevant text, PDF page, or EPUB location.
 - **Device preferences:** desktop, tablet, and phone keep their own EPUB layout preferences. An optional high-contrast e-ink mode applies to the plugin's reading interface.
 
-## Installation
+## Installation and updates
 
-### Community directory
+Install [yh-InkLight from Obsidian's community directory](https://obsidian.md/plugins?id=yh-inklight) or open **Settings → Community plugins → Browse**, search for **yh-InkLight**, then install and enable it.
 
-The plugin has been submitted to the Obsidian Community directory. Availability inside Obsidian depends on its automated review status.
-
-When available, open **Settings -> Community plugins -> Browse**, search for **yh-InkLight**, install it, and enable it.
-
-### BRAT
-
-1. Install [BRAT](https://github.com/TfTHacker/obsidian42-brat).
-2. Add the repository `rezonegame/yh-inklight`.
-3. Enable **yh-InkLight**.
-
-### Manual installation
-
-1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest GitHub release](https://github.com/rezonegame/yh-inklight/releases/latest).
-2. Copy the files into `<vault>/.obsidian/plugins/yh-inklight/`.
-3. Enable **yh-InkLight** under Community plugins.
+For stable updates, open **Settings → Community plugins → Check for updates** and update **yh-InkLight**. No additional update plugin is needed. [GitHub Releases](https://github.com/rezonegame/yh-inklight/releases) hosts the release files and version history.
 
 After updating the EPUB engine, fully quit and restart Obsidian to reload its custom elements. To show EPUB files in the file explorer, enable **Detect all file extensions** under Files and links.
 
