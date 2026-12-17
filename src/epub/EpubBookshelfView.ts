@@ -157,7 +157,7 @@ export class ReadingLibraryView extends ItemView {
       (value) => { this.query.sort = value as ReadingLibraryQuery["sort"]; this.renderResults(); });
     const viewSwitch = viewBar.createDiv({ cls: "bookshelf-view-switch", attr: { role: "group", "aria-label": "资料库视图" } });
     this.listButton = this.createViewButton(viewSwitch, "list", "列表视图", "list");
-    this.gridButton = this.createViewButton(viewSwitch, "grid", "封面网格", "grid-2x2");
+    this.gridButton = this.createViewButton(viewSwitch, "grid", "封面网格", "layout-grid");
     this.updateViewButtons();
     this.resultsEl = container.createDiv({ cls: "bookshelf-results" });
   }

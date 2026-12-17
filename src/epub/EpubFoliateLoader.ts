@@ -309,14 +309,11 @@ export async function openBookFromBuffer(
       toc: [{ label: filename.replace(/\.txt$/i, ""), href: sectionId }],
       metadata: { title: filename.replace(/\.txt$/i, ""), author: "", language: "zh-CN" },
       rendition: {},
-      splitTOCHref: (href: string): [number, string | null] => {
-        const [sid] = String(href || "").split("#");
-        return [sid === sectionId ? 0 : 0, null];
-      },
-      getTOCFragment: (doc: Document, _fragment: string | null) => doc.documentElement,
+      splitTOCHref: (href: string) => [href, null],
+      getTOCFragment: (doc: Document) => doc.body,
       isExternal: (href: string) => /^\w+:/i.test(String(href || "")),
-      resolveCFI: (_cfi: string) => ({ index: 0, anchor: (doc: Document) => doc.documentElement }),
-      resolveHref: (_href: string) => ({ index: 0, anchor: (doc: Document) => doc.documentElement }),
+      // Use foliate's standard CFI range resolver, including temporary search markers.
+      resolveHref: () => ({ index: 0, anchor: () => 0 }),
       destroy: () => { try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ } },
     };
     await view.open(book as any);

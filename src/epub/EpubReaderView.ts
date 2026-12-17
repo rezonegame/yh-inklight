@@ -512,9 +512,9 @@ export class EpubReaderView extends FileView {
 
 		const flowBtn = this.toolbarEl.createEl("button", {
 			cls: "yh-epub-toolbar-btn",
-			attr: { type: "button", title: this.currentFlowMode === "paginated" ? "切换为滚动" : "切换为分页" },
+			attr: { type: "button", "aria-label": "切换阅读流", title: this.currentFlowMode === "paginated" ? "切换为滚动" : "切换为分页" },
 		});
-		setIcon(flowBtn, this.currentFlowMode === "paginated" ? "lines-of-text" : "sheets");
+		setIcon(flowBtn, this.currentFlowMode === "paginated" ? "align-justify" : "columns");
 		flowBtn.addEventListener("click", () => this.toggleFlowMode());
 
 		const prevBtn = this.toolbarEl.createEl("button", {

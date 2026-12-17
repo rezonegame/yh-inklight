@@ -2698,3 +2698,25 @@ a.yh-epub-goto-link:hover {
 .yh-epub-reader .yh-epub-toolbar-btn { flex-shrink: 0; }
 .yh-epub-reader.yh-epub-eink, .yh-epub-bookshelf-view.yh-epub-eink { --yh-action: black; }
 .yh-epub-bookshelf-view.yh-epub-eink .bookshelf-progress-bar > div { background: black; }
+
+/* A narrow desktop leaf needs the overlay even when the app window is wide. */
+.yh-epub-body { container-type: inline-size; position: relative; }
+@container (max-width: 720px) {
+  .yh-epub-body > .yh-epub-sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 30;
+    width: min(88%, 340px);
+    transform: translateX(-105%);
+    visibility: hidden;
+  }
+  .yh-epub-body > .yh-epub-sidebar.is-open { transform: none; visibility: visible; }
+  .yh-epub-body > .yh-epub-sidebar-backdrop.is-open {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: rgb(0 0 0 / 30%);
+    pointer-events: auto;
+  }
+}

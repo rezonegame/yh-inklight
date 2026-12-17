@@ -13259,14 +13259,11 @@ async function openBookFromBuffer(view, buffer, filename) {
       toc: [{ label: filename.replace(/\.txt$/i, ""), href: sectionId }],
       metadata: { title: filename.replace(/\.txt$/i, ""), author: "", language: "zh-CN" },
       rendition: {},
-      splitTOCHref: (href) => {
-        const [sid] = String(href || "").split("#");
-        return [sid === sectionId ? 0 : 0, null];
-      },
-      getTOCFragment: (doc, _fragment) => doc.documentElement,
+      splitTOCHref: (href) => [href, null],
+      getTOCFragment: (doc) => doc.body,
       isExternal: (href) => /^\w+:/i.test(String(href || "")),
-      resolveCFI: (_cfi) => ({ index: 0, anchor: (doc) => doc.documentElement }),
-      resolveHref: (_href) => ({ index: 0, anchor: (doc) => doc.documentElement }),
+      // Use foliate's standard CFI range resolver, including temporary search markers.
+      resolveHref: () => ({ index: 0, anchor: () => 0 }),
       destroy: () => {
         try {
           URL.revokeObjectURL(blobUrl);
@@ -14555,9 +14552,9 @@ var EpubReaderView = class extends import_obsidian18.FileView {
     searchBtn.addEventListener("click", () => this.openSidebarTab("search"));
     const flowBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
-      attr: { type: "button", title: this.currentFlowMode === "paginated" ? "\u5207\u6362\u4E3A\u6EDA\u52A8" : "\u5207\u6362\u4E3A\u5206\u9875" }
+      attr: { type: "button", "aria-label": "\u5207\u6362\u9605\u8BFB\u6D41", title: this.currentFlowMode === "paginated" ? "\u5207\u6362\u4E3A\u6EDA\u52A8" : "\u5207\u6362\u4E3A\u5206\u9875" }
     });
-    (0, import_obsidian18.setIcon)(flowBtn, this.currentFlowMode === "paginated" ? "lines-of-text" : "sheets");
+    (0, import_obsidian18.setIcon)(flowBtn, this.currentFlowMode === "paginated" ? "align-justify" : "columns");
     flowBtn.addEventListener("click", () => this.toggleFlowMode());
     const prevBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
@@ -15794,7 +15791,7 @@ var ReadingLibraryView = class extends import_obsidian19.ItemView {
     );
     const viewSwitch = viewBar.createDiv({ cls: "bookshelf-view-switch", attr: { role: "group", "aria-label": "\u8D44\u6599\u5E93\u89C6\u56FE" } });
     this.listButton = this.createViewButton(viewSwitch, "list", "\u5217\u8868\u89C6\u56FE", "list");
-    this.gridButton = this.createViewButton(viewSwitch, "grid", "\u5C01\u9762\u7F51\u683C", "grid-2x2");
+    this.gridButton = this.createViewButton(viewSwitch, "grid", "\u5C01\u9762\u7F51\u683C", "layout-grid");
     this.updateViewButtons();
     this.resultsEl = container.createDiv({ cls: "bookshelf-results" });
   }

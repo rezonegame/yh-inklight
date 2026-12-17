@@ -1,4 +1,4 @@
-import { guardPaginatorResize } from "../../src/epub/EpubFoliateLoader";
+import { guardPaginatorResize, openBookFromBuffer } from "../../src/epub/EpubFoliateLoader";
 import { EpubReaderView } from "../../src/epub/EpubReaderView";
 import { normalizeEpubReadingProfile } from "../../src/storage/types";
 import { ReadingLibraryView } from "../../src/epub/EpubBookshelfView";
@@ -283,6 +283,19 @@ async function engineTests(capture?: (name: string) => Promise<void>) {
     await capture?.("u1-search");
     reader.setSidebarOpen(false);
     URL.revokeObjectURL(url);
+    view.close();
+    await openBookFromBuffer(view, new TextEncoder().encode("示例文本\n".repeat(5)).buffer, "Book.txt");
+    guardPaginatorResize(view);
+    await view.goTo(0);
+    root.style.width = "390px";
+    reader.openSidebarTab("search");
+    const query = root.querySelector<HTMLInputElement>(".yh-epub-search-input")!;
+    query.value = "示例";
+    query.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await delay(400);
+    assert(reader.readerContainerEl.clientWidth >= 375, "search squeezed narrow desktop reader");
+    assert(root.querySelectorAll(".yh-epub-search-result").length === 5, "TXT search failed");
+    reader.setSidebarOpen(false);
   } finally {
     await reader.onClose();
     root.remove();

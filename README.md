@@ -66,6 +66,7 @@ Optional browser/performance regression instructions are in [tests/browser/READM
 - Preview semantic footnotes in the loaded document and zoom embedded images. Other links retain normal navigation.
 - Export filtered annotations across pages as separate numbered Markdown snapshots, with existing tags and source links.
 - Refresh the reader, sidebar and library layout. Library results load in batches of 40; filters still search all entries.
+- Keep the book at full width under narrow panels, restore missing toolbar icons and fix TXT search highlight ranges.
 
 ### 0.23.9
 
