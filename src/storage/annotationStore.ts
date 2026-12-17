@@ -538,6 +538,42 @@ export class AnnotationStore {
     return this.writeExport(folder, "", `inklight-all-notes${suffix}`, null, format, lines.join("\n"));
   }
 
+  prepareFilteredExport(documents: FileAnnotationDocument[], cards: {
+    sourcePath: string; mode: string; highlight: { id: string } | null; note: { id: string } | null; content: string;
+  }[], format: AnnotationExportFormat) {
+    const version = this.version;
+    const ids = new Set<string>();
+    let cardCount = 0;
+    for (const card of cards) {
+      if (format === "notes-only" && (!card.note || !card.content.trim())) continue;
+      cardCount++;
+      const key = (kind: string, id: string) => JSON.stringify([card.sourcePath, card.mode, kind, id]);
+      if (card.highlight && format !== "notes-only") ids.add(key("highlight", card.highlight.id));
+      if (card.note) ids.add(key("note", card.note.id));
+    }
+    const tags = this.getAnnotationTags();
+    const entries: ExportEntry[] = [];
+    for (const document of documents) {
+      for (const entry of collectExportEntries({ filePath: document.filePath, document }, tags)) {
+        if (ids.delete(JSON.stringify([entry.sourcePath, entry.mode, entry.kind, entry.id]))) entries.push(entry);
+      }
+    }
+    if (ids.size) throw new Error("筛选结果已变化，请刷新后重试");
+    return {
+      cardCount, count: entries.length,
+      write: async (file: TFile | null, folder: string, valid: () => boolean) => {
+        if (!entries.length) throw new Error("筛选结果为空");
+        const guard = () => {
+          if (this.version !== version || !valid()) throw new Error("批注或筛选条件已变化，请重新确认");
+        };
+        guard();
+        const name = (file?.basename || "inklight-all") + "-notes-filtered";
+        const body = renderExportEntries("墨光批注 · 筛选结果", entries, format).join("\n");
+        return this.writeExport(folder, file?.parent?.path ?? "", name, file?.path ?? null, format, body, guard);
+      },
+    };
+  }
+
   private async exportKey(source: string | null, format: AnnotationExportFormat): Promise<string> {
     return this.hashString(JSON.stringify([source, format]));
   }
@@ -551,12 +587,12 @@ export class AnnotationStore {
   }
 
   private async writeExport(folder: string, fallback: string, name: string, source: string | null,
-    format: AnnotationExportFormat, body: string): Promise<TFile> {
+    format: AnnotationExportFormat, body: string, snapshotGuard?: () => void): Promise<TFile> {
     const custom = normalizeExportFolder(folder);
     if (custom === null) throw new Error("批注导出文件夹无效");
     const destination = custom || fallback;
     if (custom && custom !== "/") await this.ensureExportFolder(custom);
-    const key = await this.exportKey(source, format);
+    const key = snapshotGuard ? await this.hashString(JSON.stringify(["filtered", source, format, body])) : await this.exportKey(source, format);
     const content = await this.markExport(key, body, Boolean(custom));
     for (let number = 1; number <= 1000; number++) {
       const filename = `${name}${number === 1 ? "" : ` (${number})`}.md`;
@@ -565,13 +601,14 @@ export class AnnotationStore {
       if (!existing) {
         if (await this.app.vault.adapter.exists(path)) continue;
         try {
+          snapshotGuard?.();
           return await this.app.vault.create(path, content);
         } catch (error) {
           if (this.app.vault.getAbstractFileByPath(path) || await this.app.vault.adapter.exists(path)) continue;
           throw error;
         }
       }
-      if (!(existing instanceof TFile)) continue;
+      if (snapshotGuard || !(existing instanceof TFile)) continue;
       const previous = await this.app.vault.read(existing);
       const marker = EXPORT_MARKER.exec(previous);
       if (!marker || marker[1] !== key || marker[2] !== await this.hashExportBody(previous.slice(marker[0].length))) continue;
@@ -922,6 +959,10 @@ function buildExportLines(
   tags: AnnotationTagDefinition[],
 ): string[] {
   const entries = sources.flatMap((source) => collectExportEntries(source, tags));
+  return renderExportEntries(title, entries, format);
+}
+
+function renderExportEntries(title: string, entries: ExportEntry[], format: AnnotationExportFormat): string[] {
   const lines = [`# ${title}`, "", `Exported: ${new Date().toISOString()}`, ""];
 
   if (!entries.length) {

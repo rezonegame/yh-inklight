@@ -34,7 +34,16 @@ export class MarkdownView extends FileView {}
 export class Menu {}
 export const MarkdownRenderer = { async render(_app, markdown, target) { target.textContent = markdown; } };
 
-export class Modal {}
+export class Modal {
+  constructor() {
+    if (typeof document === "undefined") return;
+    this.modalEl = document.createElement("section");
+    this.contentEl = this.modalEl.appendChild(document.createElement("div"));
+  }
+  setTitle(label) { this.modalEl.setAttribute("aria-label", label); }
+  open() { document.body.appendChild(this.modalEl); }
+  close() { this.modalEl.remove(); this.onClose?.(); }
+}
 export class Setting {}
 export const Platform = { isMobile: false };
 export function setIcon(target, icon) {

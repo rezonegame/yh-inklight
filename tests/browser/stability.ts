@@ -1,3 +1,9 @@
+import { guardPaginatorResize } from "../../src/epub/EpubFoliateLoader";
+import { EpubReaderView } from "../../src/epub/EpubReaderView";
+import { normalizeEpubReadingProfile } from "../../src/storage/types";
+import { ReadingLibraryView } from "../../src/epub/EpubBookshelfView";
+import { EpubSearchController } from "../../src/epub/EpubSearch";
+import { EpubPreviews, footnote } from "../../src/epub/EpubPreviews";
 import { Component, Platform, TFile, editorInfoField } from "obsidian";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -30,6 +36,7 @@ for (const prototype of [Element.prototype, DocumentFragment.prototype]) {
     addClass(this: Element, cls: string) { this.classList.add(cls); },
     removeClass(this: Element, cls: string) { this.classList.remove(cls); },
     toggleClass(this: Element, cls: string, active: boolean) { this.classList.toggle(cls, active); },
+    setCssProps(this: HTMLElement, props: any) { Object.assign(this.style, props); },
     setText(this: Element, text: string) { this.textContent = text; },
   });
 }
@@ -227,13 +234,153 @@ async function sidebarTests() {
   metrics.sidebar = { pageSize: 40, searchBeyondFirstPage: true, cacheReadsBeforeInvalidation: 1, staleResultDiscarded: true };
 }
 
+async function engineTests(capture?: (name: string) => Promise<void>) {
+  const root = document.createElement("div");
+  document.body.replaceChildren(root);
+  root.style.height = "740px";
+  const profile = normalizeEpubReadingProfile({});
+  const reader: any = new EpubReaderView({ containerEl: root } as any, {} as any, DEFAULT_SETTINGS, () => {}, () => {},
+    () => profile, async () => {}, async () => profile, {} as any, () => {});
+  await reader.onOpen();
+  try {
+    const { View } = await import("foliate-js/view.js");
+    const view = reader.foliateView = new View();
+    reader.readerContainerEl.append(view);
+    view.style.cssText = "display:block;height:100%;width:100%";
+    reader.registerFoliateEvents(view);
+    const html = '<html><body><h1 id="a">第一节</h1>' + "<p>一段示例正文</p>".repeat(100) +
+      '<h1 id="b">第二节</h1><p>needle</p>' + "<p>末尾</p>".repeat(50) + "</body></html>";
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    const sections = [{ id: "one", size: html.length, load: () => url,
+      createDocument: () => new DOMParser().parseFromString(html, "text/html") }];
+    const toc = [{ label: "第一节", href: "one#a", subitems: [{ label: "第二节", href: "one#b" }] }];
+    const target = (doc: Document, id: string) => doc.getElementById(id);
+    await view.open({ sections, toc, metadata: { language: "zh" }, rendition: {},
+      splitTOCHref: (href: string) => href.split("#"), getTOCFragment: target,
+      resolveHref: (href: string) => ({ index: 0, anchor: (doc: Document) => target(doc, href.split("#")[1]) }),
+    });
+    guardPaginatorResize(view);
+    const { chapters } = await import("../../src/epub/ReaderTools");
+    reader.outline = chapters(toc, sections);
+    reader.renderToolbar();
+    await view.goTo("one#a");
+    await delay(200);
+    reader.setSidebarOpen(true);
+    await delay(350);
+    await reader.jump("one#b");
+    await delay(150);
+    assert(reader.currentHref === "one#b" && reader.canJumpBack(), "fragment jump failed: " + reader.currentHref + " " + reader.jumps.length);
+    await capture?.("u1-toc");
+    reader.jumpBack();
+    await delay(350);
+    assert(reader.currentHref === "one#a" && !reader.canJumpBack(), "jump back failed");
+    reader.openSidebarTab("search");
+    const input = root.querySelector<HTMLInputElement>(".yh-epub-search-input")!;
+    input.value = "needle";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await delay(350);
+    assert(root.querySelectorAll(".yh-epub-search-result").length === 1, "engine search failed: " + root.innerText);
+    await capture?.("u1-search");
+    reader.setSidebarOpen(false);
+    URL.revokeObjectURL(url);
+  } finally {
+    await reader.onClose();
+    root.remove();
+  }
+}
+
+async function readerTests() {
+  const root = document.createElement("div");
+  document.body.replaceChildren(root);
+  root.innerHTML = '<a href="#n">1</a><aside role="doc-footnote" id="n">注释<a role="doc-backlink">返回</a><style>ignored</style></aside>';
+  const link = root.querySelector("a")!;
+  assert(footnote(link) === "注释", "footnote included hidden content");
+  link.href = "other.xhtml#n";
+  assert(!footnote(link), "cross chapter link intercepted");
+  const preview = new EpubPreviews();
+  const doc = document.implementation.createHTMLDocument();
+  doc.body.innerHTML = '<a href="#n">1</a><aside role="doc-footnote" id="n">脚注内容</aside>';
+  const reference = doc.querySelector("a")!;
+  let visits = 0;
+  reference.onclick = e => { visits++; e.preventDefault(); };
+  for (let i = 0; i < 20; i++) {
+    preview.attach({} as any, doc, false);
+    reference.click();
+    assert(document.querySelectorAll(".yh-book-preview").length === 1, "wrong preview count");
+    document.querySelector<HTMLButtonElement>(".yh-book-preview button")!.click();
+    assert(visits === i + 1 && !document.querySelector(".yh-book-preview"), "duplicate navigation");
+    preview.dispose();
+  }
+  reference.click();
+  assert(visits === 21 && !document.querySelector(".yh-book-preview"), "preview leaked after dispose");
+  const calls: string[] = [];
+  let marked = "";
+  const view = {
+    clearSearch() { marked = ""; },
+    async *search({ query }: any) {
+      calls.push(query);
+      await delay(query === "slow" ? 100 : 5);
+      marked = query;
+      yield { label: query, subitems: Array.from({ length: query === "100" ? 100 : 1000 }, (_, i) => ({ cfi: String(i), excerpt: query })) };
+    },
+  };
+  const controller = new EpubSearchController(root, { getFoliateView: () => view as any, getSearchContents: () => [], onNavigate() {} });
+  controller.render();
+  const input = root.querySelector("input")!;
+  const search = (value: string) => {
+    input.value = value;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  };
+  search("slow"); await delay(30); search("new"); await delay(200);
+  assert(marked === "new" && calls.length === 2 && root.querySelectorAll(".yh-epub-search-result").length === 100 &&
+    root.innerText.includes("仅显示前 100 条"), "stale search or missing cap");
+  search("100"); await delay();
+  assert(root.innerText.includes("100 条结果"), "exactly 100 results truncated");
+  search("slow"); await delay(20); controller.dispose(); await delay(150);
+  assert(!marked && !root.querySelector(".yh-epub-search-result"), "late search leaked");
+  root.remove();
+}
+
+async function libraryTests(capture?: (name: string) => Promise<void>) {
+  const root = document.createElement("div");
+  document.body.replaceChildren(root);
+  const view: any = new ReadingLibraryView({} as any, {} as any, () => {}, () => {}, () => ({} as any), () => true,
+    { getMany: async () => new Map() } as any, "fixture");
+  view.contentEl = root;
+  view.buildShell();
+  view.entries = Array.from({ length: 301 }, (_, i) => {
+    const path = "非常长的路径/abc/" + i + ".pdf";
+    return { file: { path, stat: { mtime: 1 } }, item: { path, extension: "pdf", kind: "pdf", parentPath: path,
+      basename: (i % 2 ? "A".repeat(130) : "世界名著合集".repeat(10)) + i, progress: 1, lastRead: "2026-12-17" } };
+  });
+  for (const width of [280, 320, 360, 390, 400, 430]) {
+    root.style.width = width + "px";
+    root.style.boxSizing = "border-box";
+    for (const mode of ["list", "grid"]) {
+      view.viewMode = mode;
+      view.updateViewButtons();
+      view.renderResults();
+      if (width === 390) await capture?.("u1-" + mode);
+      const rows = [...root.querySelectorAll<HTMLElement>(".bookshelf-item")];
+      assert(rows.length === 40 && root.querySelector(".bookshelf-count")?.textContent === "301 / 301", "wrong initial batch");
+      assert(rows.every(row => row.scrollWidth <= row.clientWidth + 1 && row.scrollHeight <= row.clientHeight + 1), "clipped row " + width);
+      if (mode === "grid") assert((rows[0].offsetTop === rows[1].offsetTop) === (width >= 360), "column count " + width);
+    }
+  }
+  const more = root.querySelector<HTMLButtonElement>(".bookshelf-more")!;
+  while (more.isConnected && root.querySelectorAll(".bookshelf-item").length < 301) more.click();
+  assert(root.querySelectorAll(".bookshelf-item").length === 301, "incomplete list");
+  await view.onClose();
+  root.remove();
+}
+
 (window as any).stability = {
   setMobile(value: boolean) { (Platform as any).isMobile = value; },
-  async run() {
+  async run(capture?: (name: string) => Promise<void>) {
     (Platform as any).isMobile = true;
     const results: any[] = [];
-    for (const [name, run] of [["reading", readingTests], ["editor", editorTests], ["pdf", pdfTests], ["sidebar", sidebarTests]] as const) {
-      try { await run(); results.push({ name, passed: true }); }
+    for (const [name, run] of [["reading", readingTests], ["editor", editorTests], ["pdf", pdfTests], ["sidebar", sidebarTests], ["reader", readerTests], ["library", libraryTests], ["engine", engineTests]] as const) {
+      try { await run(capture); results.push({ name, passed: true }); }
       catch (error) { results.push({ name, passed: false, error: String(error), stack: (error as Error).stack }); }
     }
     return { results, metrics };

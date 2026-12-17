@@ -219,8 +219,8 @@ export class AnnotationSidebarView extends ItemView {
     const cards = this.filterCards(rawCards);
     const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
     const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
-    const scopeLabel = this.annotationScope === "all" ? `${documents.length} files` : "current file";
-    container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} · ${highlightCount} highlights · ${noteCount} notes · 筛选 ${cards.length}` });
+    const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件` : "当前文件";
+    container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · 筛选 ${cards.length}` });
 
     const list = container.createDiv({ cls: "yh-ov-list" });
     this.renderPage(list, cards);
@@ -261,8 +261,8 @@ export class AnnotationSidebarView extends ItemView {
     if (countEl) {
       const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
       const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
-      const scopeLabel = this.annotationScope === "all" ? `${documents.length} files` : "current file";
-      countEl.textContent = `${scopeLabel} · ${highlightCount} highlights · ${noteCount} notes · 筛选 ${cards.length}`;
+      const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件` : "当前文件";
+      countEl.textContent = `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · 筛选 ${cards.length}`;
     }
   }
 
@@ -1026,6 +1026,7 @@ export class AnnotationSidebarView extends ItemView {
         return tag?.id === this.tag;
       })
       .filter((card) => {
+        if (!this.query) return true;
         const haystack = `${card.sourcePath} ${card.text} ${card.content}`.toLowerCase();
         return haystack.includes(this.query.toLowerCase());
       })
@@ -1061,22 +1062,39 @@ export class AnnotationSidebarView extends ItemView {
     const footer = container.createDiv({ cls: "yh-ov-foot" });
     const exportButton = footer.createEl("button", { cls: "yh-export-btn", text: "↑ 导出批注", attr: { type: "button" } });
     exportButton.disabled = this.annotationScope === "current" && !file;
-    exportButton.addEventListener("click", async () => {
-      if (this.annotationScope === "current" && !file) {
+    exportButton.addEventListener("click", async event => {
+      const state = () => JSON.stringify([this.annotationScope, this.annotationScope === "current" ? this.sourceFile()?.path : "",
+        this.query, this.color, this.type, this.tag, this.exportFormat, this.plugin.settings.exportFolder, this.plugin.store.version]);
+      const snapshot = state();
+      const valid = () => !this.closed && snapshot === state() && (this.annotationScope === "all" || (!!file && this.sourceFile()?.path === file.path));
+      const folder = this.plugin.settings.exportFolder;
+      const full = () => this.annotationScope === "all"
+        ? this.plugin.store.exportAllNotes(this.exportFormat, folder)
+        : this.plugin.store.exportNotes(file!, this.exportFormat, folder);
+      const fail = (error: unknown) => new Notice("批注导出失败：" + (error instanceof Error ? error.message : String(error)));
+      const run = async (write: () => Promise<TFile>) => {
+        exportButton.disabled = true;
+        try {
+          if (!valid()) throw new Error("批注或筛选条件已变化，请重新确认");
+          const exported = await write();
+          new Notice("已导出笔记至 " + exported.path);
+        } catch (error) { fail(error); }
+        finally { exportButton.disabled = false; }
+      };
+      if (!this.query && this.color === "all" && this.type === "all" && this.tag === ALL_TAGS_FILTER) {
+        await run(full);
         return;
       }
-      const folder = this.plugin.settings.exportFolder;
-      exportButton.disabled = true;
       try {
-        const exported = this.annotationScope === "all"
-          ? await this.plugin.store.exportAllNotes(this.exportFormat, folder)
-          : await this.plugin.store.exportNotes(file!, this.exportFormat, folder);
-        new Notice(`已导出笔记至 ${exported.path}`);
-      } catch (error) {
-        new Notice(`批注导出失败：${error instanceof Error ? error.message : String(error)}`);
-      } finally {
-        exportButton.disabled = false;
-      }
+        const { documents, cards } = await this.loadCards(this.sourceFile());
+        if (!valid()) throw new Error("请重新确认筛选范围");
+        const selection = this.plugin.store.prepareFilteredExport(documents, this.filterCards(cards), this.exportFormat);
+        const menu = new Menu();
+        menu.addItem(item => item.setTitle(`当前筛选结果（${selection.cardCount} 张卡片 · ${selection.count} 条）`)
+          .setDisabled(!selection.count).onClick(() => run(() => selection.write(file, folder, valid))));
+        menu.addItem(item => item.setTitle("原范围全部").onClick(() => run(full)));
+        menu.showAtMouseEvent(event);
+      } catch (error) { fail(error); }
     });
     footer.createDiv({ cls: "yh-ov-export-note", text: this.exportFormatLabel() });
   }

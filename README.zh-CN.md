@@ -2,6 +2,8 @@
 
 yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, and EPUB. Highlights, notes, and tags are stored separately from source files. Requires Obsidian 1.7.2 or later.
 
+**0.24.6 · U1**：新增分层目录、跳转返回、脚注与插图预览。侧栏筛选后点击「导出批注」，可另存全部匹配结果，或沿用原范围导出。
+
 一款非侵入式的 Obsidian 阅读 + 批注插件，支持 **EPUB / PDF / Markdown** 三种格式。高亮与笔记存储在独立 sidecar JSON 中，所有批注都汇入右侧统一面板——**绝不会修改你的原始文档**。
 
 > 从单一的「Markdown/PDF 批注」工具，演进为覆盖 EPUB 全文阅读（foliate-js 引擎）+ 统一批注面板 + 摘录导出 + 双向溯源的综合阅读平台。
@@ -125,6 +127,14 @@ yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, a
 ---
 
 ## 📋 版本历史
+
+### v0.24.6
+
+- 电子书目录保留小节锚点，长目录支持过滤；工具栏或命令「电子书：回到跳转前」可返回本窗口最近 20 个主动跳转位置。
+- 全文搜索按章展示，最多显示 100 条；停止或清空时释放临时高亮。已开始的单章扫描由引擎完成。
+- 支持同文档语义脚注预览、已加载内嵌插图缩放。普通链接、跨章脚注和带链接图片保留原导航。
+- 侧栏导出支持跨页筛选快照，沿用原格式、标签、回跳和导出目录，重名时编号另存。自动同步阅读笔记不变。
+- 阅读器、批注侧栏和资料库统一样式；资料库首批 40 本，继续滚动分批加载，检索仍覆盖全库。
 
 ### v0.23.9
 - 当前文件和全库的批注摘要可保存到自定义文件夹，缺失的文件夹会在导出时创建，留空保留原默认行为。

@@ -12,6 +12,8 @@ export const EPUB_BOOKSHELF_VIEW_TYPE = "inklight-epub-bookshelf";
 
 export class ReadingLibraryView extends ItemView {
   private renderTimer: number | null = null;
+  private searchTimer?: number;
+  private observer?: IntersectionObserver;
   private generation = 0;
   private observedStoreVersion: number;
   private entries: Array<{ file: TFile; item: ReadingLibraryItem }> = [];
@@ -67,6 +69,8 @@ export class ReadingLibraryView extends ItemView {
 
   async onClose(): Promise<void> {
     this.generation++;
+    this.observer?.disconnect();
+    window.clearTimeout(this.searchTimer);
     this.coverGeneration++;
     this.releaseObjectUrls();
     this.coverMemory.clear();
@@ -127,7 +131,8 @@ export class ReadingLibraryView extends ItemView {
     const container = this.contentEl;
     container.empty();
     container.addClass("yh-epub-bookshelf-view");
-    container.createEl("h4", { cls: "bookshelf-heading", text: "阅读资料库" });
+    const heading = container.createEl("h4", { cls: "bookshelf-heading", text: "阅读资料库" });
+    this.countEl = heading.createSpan({ cls: "bookshelf-count" });
     const controls = container.createDiv({ cls: "bookshelf-controls" });
     const search = controls.createEl("input", {
       cls: "bookshelf-search",
@@ -135,7 +140,8 @@ export class ReadingLibraryView extends ItemView {
     });
     search.addEventListener("input", () => {
       this.query.search = search.value;
-      this.renderResults();
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = window.setTimeout(() => this.renderResults(), 180);
     });
     const filters = controls.createDiv({ cls: "bookshelf-filters" });
     this.createSelect(filters, "阅读状态", [
@@ -146,10 +152,9 @@ export class ReadingLibraryView extends ItemView {
       (value) => { this.query.format = value; this.renderResults(); });
     this.parentSelect = this.createSelect(filters, "父目录", [["", "全部目录"]],
       (value) => { this.query.parentPath = value === "" ? null : decodeURIComponent(value.slice(2)); this.renderResults(); });
-    this.createSelect(filters, "排序", [["recent", "最近阅读"], ["title", "标题"], ["progress", "进度"]],
-      (value) => { this.query.sort = value as ReadingLibraryQuery["sort"]; this.renderResults(); });
     const viewBar = container.createDiv({ cls: "bookshelf-view-bar" });
-    this.countEl = viewBar.createDiv({ cls: "bookshelf-count" });
+    this.createSelect(viewBar, "排序", [["recent", "最近阅读"], ["title", "标题"], ["progress", "进度"]],
+      (value) => { this.query.sort = value as ReadingLibraryQuery["sort"]; this.renderResults(); });
     const viewSwitch = viewBar.createDiv({ cls: "bookshelf-view-switch", attr: { role: "group", "aria-label": "资料库视图" } });
     this.listButton = this.createViewButton(viewSwitch, "list", "列表视图", "list");
     this.gridButton = this.createViewButton(viewSwitch, "grid", "封面网格", "grid-2x2");
@@ -206,6 +211,8 @@ export class ReadingLibraryView extends ItemView {
   }
 
   private renderResults(): void {
+    window.clearTimeout(this.searchTimer);
+    this.observer?.disconnect();
     const coverGeneration = ++this.coverGeneration;
     this.releaseObjectUrls();
     const selected = queryReadingLibrary(this.entries.map(({ item }) => item), this.query);
@@ -219,45 +226,65 @@ export class ReadingLibraryView extends ItemView {
     }
     const list = this.resultsEl.createDiv({ cls: "bookshelf-list" });
     list.toggleClass("bookshelf-grid", this.viewMode === "grid");
-    const coverSlots: Array<{ file: TFile; element: HTMLElement }> = [];
-    for (const item of selected) {
-      const file = files.get(item.path);
-      if (!file) continue;
-      const row = list.createDiv({ cls: "bookshelf-item", attr: { role: "button", tabindex: "0" } });
-      if (this.viewMode === "grid") {
-        const cover = row.createDiv({ cls: "bookshelf-cover" });
-        cover.createSpan({ cls: "bookshelf-cover-initial", text: Array.from(item.basename.trim())[0] ?? "·" });
-        cover.createSpan({ cls: "bookshelf-cover-format", text: item.extension.toUpperCase() });
-        if (item.kind === "ebook") coverSlots.push({ file, element: cover });
-      } else {
-        const icon = row.createSpan({ cls: "bookshelf-file-icon" });
-        setIcon(icon, item.kind === "pdf" ? "file-text" : "book-open");
+    let offset = 0;
+    const more = this.resultsEl.createEl("button", { cls: "bookshelf-more", text: "加载更多" });
+    const append = () => {
+      if (coverGeneration !== this.coverGeneration) return;
+      const coverSlots: Array<{ file: TFile; element: HTMLElement }> = [];
+      for (const item of selected.slice(offset, offset + 40)) {
+        const file = files.get(item.path);
+        if (!file) continue;
+        const row = list.createDiv({ cls: "bookshelf-item", attr: { role: "button", tabindex: "0" } });
+        if (this.viewMode === "grid") {
+          const cover = row.createDiv({ cls: "bookshelf-cover" });
+          const initial = cover.createSpan({ cls: "bookshelf-cover-initial" });
+          if (item.kind === "pdf") setIcon(initial, "file-text");
+          else initial.setText(Array.from(item.basename.trim())[0] ?? "·");
+          cover.createSpan({ cls: "bookshelf-cover-format", text: item.extension.toUpperCase() });
+          if (item.kind === "ebook") coverSlots.push({ file, element: cover });
+        } else {
+          const icon = row.createSpan({ cls: "bookshelf-file-icon" });
+          setIcon(icon, item.kind === "pdf" ? "file-text" : "book-open");
+        }
+        const body = row.createDiv({ cls: "bookshelf-body", attr: { title: item.path } });
+        body.createDiv({ cls: "bookshelf-title", text: item.basename });
+        body.createDiv({ cls: "bookshelf-path", text: `${item.extension.toUpperCase()} · ${item.parentPath || "/"}` });
+        const meta = body.createDiv({ cls: "bookshelf-meta" });
+        if (item.status === "untracked") {
+          meta.createSpan({ text: "未记录进度" });
+        } else {
+          const wrap = meta.createDiv({ cls: "bookshelf-progress-wrap" });
+          const bar = wrap.createDiv({ cls: "bookshelf-progress-bar" });
+          bar.createDiv().setCssProps({ width: `${Math.round((item.progress ?? 0) * 100)}%` });
+          wrap.createSpan({ cls: "bookshelf-percent", text: `${Math.round((item.progress ?? 0) * 100)}%` });
+        }
+        if (item.lastRead) meta.createDiv({ cls: "bookshelf-last-read", text: item.lastRead.slice(0, 10), attr: { title: "最近阅读：" + item.lastRead } });
+        if (item.readingTimeSeconds && item.readingTimeSeconds > 0) {
+          meta.createDiv({ cls: "bookshelf-reading-time", text: `已读 ${formatReadingTime(item.readingTimeSeconds)}` });
+        }
+        const open = () => item.kind === "pdf" ? this.openPdf(file) : this.openBook(file);
+        row.addEventListener("click", open);
+        row.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          open();
+        });
       }
-      const body = row.createDiv({ cls: "bookshelf-body" });
-      body.createDiv({ cls: "bookshelf-title", text: item.basename });
-      body.createDiv({ cls: "bookshelf-path", text: `${item.extension.toUpperCase()} · ${item.parentPath || "/"}` });
-      const meta = body.createDiv({ cls: "bookshelf-meta" });
-      if (item.status === "untracked") {
-        meta.createSpan({ text: "未记录进度" });
-      } else {
-        const wrap = meta.createDiv({ cls: "bookshelf-progress-wrap" });
-        const bar = wrap.createDiv({ cls: "bookshelf-progress-bar" });
-        bar.createDiv().setCssProps({ width: `${Math.round((item.progress ?? 0) * 100)}%` });
-        wrap.createSpan({ cls: "bookshelf-percent", text: `${Math.round((item.progress ?? 0) * 100)}%` });
+      if (coverSlots.length > 0) void this.loadCovers(coverSlots, coverGeneration);
+      offset += 40;
+      if (offset >= selected.length) {
+        more.remove();
+        this.observer?.disconnect();
       }
-      if (item.lastRead) meta.createDiv({ cls: "bookshelf-last-read", text: `最近阅读：${item.lastRead.slice(0, 10)}` });
-      if (item.readingTimeSeconds && item.readingTimeSeconds > 0) {
-        meta.createDiv({ cls: "bookshelf-reading-time", text: `已读 ${formatReadingTime(item.readingTimeSeconds)}` });
-      }
-      const open = () => item.kind === "pdf" ? this.openPdf(file) : this.openBook(file);
-      row.addEventListener("click", open);
-      row.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        open();
-      });
+    };
+    more.onclick = append;
+    append();
+    if (offset < selected.length && typeof IntersectionObserver !== "undefined") {
+      this.observer = new IntersectionObserver(entries => {
+        if (entries.some(e => e.isIntersecting)) append();
+      }, { rootMargin: "320px" });
+      this.observer.observe(more);
     }
-    if (coverSlots.length > 0) void this.loadCovers(coverSlots, coverGeneration);
   }
 
   private async loadCovers(slots: Array<{ file: TFile; element: HTMLElement }>, generation: number): Promise<void> {
@@ -268,6 +295,7 @@ export class ReadingLibraryView extends ItemView {
     });
     if (pending.length > 0) {
       const covers = await this.coverCache.getMany(pending.map(({ file, mtime }) => ({ path: file.path, mtime })));
+      if (generation !== this.coverGeneration) return;
       for (const { file, mtime } of pending) {
         this.coverChecked.set(file.path, mtime);
         const blob = covers.get(file.path);

@@ -401,6 +401,17 @@ export default class OverlayAnnotationsPlugin extends Plugin {
 
   private registerCommands(): void {
     this.addCommand({
+      id: "epub-jump-back",
+      name: "电子书：回到跳转前",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(EpubReaderView);
+        if (!view?.canJumpBack()) return false;
+        if (!checking) view.jumpBack();
+        return true;
+      },
+    });
+
+    this.addCommand({
       id: "open-current-reading-note",
       name: "打开当前阅读笔记",
       callback: () => { void this.openCurrentReadingNote(); },

@@ -4,6 +4,8 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
+**0.24.6** adds section-aware navigation, local previews and filtered Markdown exports. Use **Export annotations** with an active filter to save a new snapshot or export the entire scope.
+
 ## Features
 
 - **Markdown annotations:** highlight text in Live Preview and Reading View, add comments, and jump back to the source.
@@ -57,6 +59,13 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.6
+
+- Navigate nested EPUB sections, filter long tables of contents and return to previous jumps in the current window. Search by chapter with up to 100 displayed hits and clear temporary highlights.
+- Preview semantic footnotes in the loaded document and zoom embedded images. Other links retain normal navigation.
+- Export filtered annotations across pages as separate numbered Markdown snapshots, with existing tags and source links.
+- Refresh the reader, sidebar and library layout. Library results load in batches of 40; filters still search all entries.
 
 ### 0.23.9
 

@@ -67,6 +67,8 @@ export async function ensureFoliateViewRegistered(): Promise<void> {
 export interface FoliateViewHandle {
   open: (...args: unknown[]) => Promise<unknown> | unknown;
   close?: () => void;
+  search?: (opts: { query: string }) => AsyncIterable<unknown>;
+  clearSearch?: () => void;
   goTo: (target: unknown) => Promise<unknown> | unknown;
   goToFraction?: (fraction: number) => Promise<unknown> | unknown;
   getCFI?: (index: number, range?: Range | null) => string;
@@ -93,6 +95,19 @@ export interface FoliateViewHandle {
   };
   book?: FoliateBookHandle;
   [key: string]: unknown;
+}
+
+// The paginator's ResizeObserver can run between iframe navigation and parsing
+// <html>. Its load handler renders the completed document independently.
+export function guardPaginatorResize(view: FoliateViewHandle): void {
+  const renderer = view.renderer;
+  if (!(renderer instanceof HTMLElement) || renderer.localName !== "foliate-paginator"
+      || !renderer.render || !renderer.getContents) return;
+  const render = renderer.render.bind(renderer);
+  renderer.render = () => {
+    const doc = renderer.getContents?.()[0]?.doc;
+    if (doc?.documentElement && doc.body && doc.defaultView) render();
+  };
 }
 
 type FoliateTransformDetail = {

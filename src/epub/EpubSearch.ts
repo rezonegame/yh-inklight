@@ -3,6 +3,7 @@
  * [PROTOCOL]: 搜索结果只作为导航投影，不写入 sidecar。
  */
 
+import { setIcon } from "obsidian";
 import { FoliateViewHandle } from "./EpubFoliateLoader";
 
 export interface EpubSearchResult {
@@ -80,187 +81,143 @@ export function isEpubSearchTokenCurrent(token: number, currentToken: number): b
 	return token === currentToken;
 }
 
-export class EpubSearchController {
-	private inputEl: HTMLInputElement | null = null;
-	private resultsEl: HTMLElement | null = null;
-	private searchTimer: number | null = null;
-	private searchToken = 0;
-	private disposed = false;
+// foliate owns one temporary overlay per view. Drain cancelled work before starting its successor.
+const pending = new WeakMap<FoliateViewHandle, Promise<void>>();
 
-	constructor(
-		private readonly containerEl: HTMLElement,
-		private readonly host: EpubSearchControllerHost,
-	) {}
+export function snippet(text: string, query: string) {
+	const pos = Math.max(0, text.toLowerCase().indexOf(query.toLowerCase()));
+	const start = Math.max(0, Math.min(pos - 48, text.length - 120));
+	return (start ? "…" : "") + text.slice(start, start + 120) + (start + 120 < text.length ? "…" : "");
+}
+
+export class EpubSearchController {
+	private input!: HTMLInputElement;
+	private status!: HTMLElement;
+	private results!: HTMLElement;
+	private action!: HTMLButtonElement;
+	private timer?: number;
+	private token = 0;
+	private marked?: FoliateViewHandle;
+	private active?: FoliateViewHandle;
+	private composing = false;
+
+	constructor(private readonly containerEl: HTMLElement, private readonly host: EpubSearchControllerHost) {}
 
 	render(initialQuery = ""): void {
-		this.containerEl.empty();
 		const box = this.containerEl.createDiv({ cls: "yh-epub-search-box" });
-		this.inputEl = box.createEl("input", {
-			cls: "yh-epub-search-input",
-			attr: { type: "text", placeholder: "搜索全文…" },
-		}) as HTMLInputElement;
-		this.inputEl.value = initialQuery;
-		this.inputEl.addEventListener("keydown", (event: KeyboardEvent) => {
+		const bar = box.createDiv({ cls: "yh-reader-search-bar" });
+		const input = this.input = bar.createEl("input", { cls: "yh-epub-search-input",
+			attr: { type: "text", placeholder: "搜索全文", "aria-label": "搜索全文" } });
+		this.action = bar.createEl("button");
+		this.status = box.createDiv({ cls: "yh-reader-status", attr: { role: "status" } });
+		this.results = box.createDiv({ cls: "yh-epub-search-results" });
+		this.action.addEventListener("click", () => {
+			if (!this.active && this.timer === undefined) input.value = "";
+			this.cancel();
+			input.focus();
+		});
+		input.addEventListener("compositionstart", () => { this.composing = true; this.cancel(); });
+		input.addEventListener("compositionend", () => { this.composing = false; this.schedule(); });
+		input.addEventListener("input", () => this.schedule());
+		input.addEventListener("keydown", event => {
 			event.stopPropagation();
-			if (event.key === "Enter") {
-				void this.search();
-			}
-		}, { capture: true });
-		this.resultsEl = box.createDiv({ cls: "yh-epub-search-results" });
-		this.inputEl.addEventListener("input", () => this.scheduleSearch(), { passive: true });
+			if (!event.isComposing && event.key === "Enter") this.schedule(0);
+		});
+		input.value = initialQuery;
+		this.schedule();
 	}
 
-	focus(): void {
-		this.inputEl?.focus();
-		this.inputEl?.select();
+	focus(): void { this.input.focus(); }
+	dispose(): void { this.cancel(); }
+
+	private busy(running: boolean) {
+		const label = running ? "停止搜索" : "清空搜索";
+		this.action.setAttribute("aria-label", label);
+		this.action.title = label;
+		setIcon(this.action, running ? "square" : "x");
 	}
 
-	dispose(): void {
-		this.disposed = true;
-		this.searchToken += 1;
-		if (this.searchTimer !== null) {
-			window.clearTimeout(this.searchTimer);
-			this.searchTimer = null;
-		}
-		this.inputEl = null;
-		this.resultsEl = null;
+	private cancel() {
+		this.token++;
+		window.clearTimeout(this.timer);
+		this.timer = undefined;
+		this.marked?.clearSearch?.();
+		this.marked = undefined;
+		this.active = undefined;
+		this.results.empty();
+		this.status.setText("");
+		this.busy(false);
 	}
 
-	private scheduleSearch(): void {
-		if (this.searchTimer !== null) {
-			window.clearTimeout(this.searchTimer);
-		}
-		this.searchTimer = window.setTimeout(() => {
-			this.searchTimer = null;
-			void this.search();
-		}, 300);
-	}
-
-	private async search(): Promise<void> {
-		const input = this.inputEl;
-		const resultsEl = this.resultsEl;
+	private schedule(delay = 300) {
+		this.cancel();
+		const query = this.input.value.trim();
 		const view = this.host.getFoliateView();
-		if (!input || !resultsEl || !view || this.disposed) {
-			return;
-		}
-
-		const query = input.value.trim().toLowerCase();
-		const token = ++this.searchToken;
-		resultsEl.empty();
-		if (query.length < 2) {
-			return;
-		}
-
-		let results = await this.searchWithFoliate(view, query, token, resultsEl);
-		if (!isEpubSearchTokenCurrent(token, this.searchToken) || this.disposed) {
-			return;
-		}
-		if (results.length === 0) {
-			results = this.searchVisibleContents(query);
-		}
-		if (!isEpubSearchTokenCurrent(token, this.searchToken) || this.disposed) {
-			return;
-		}
-
-		if (results.length === 0) {
-			resultsEl.createDiv({ cls: "yh-epub-search-empty", text: "未找到匹配" });
-			return;
-		}
-
-		let currentLabel = "";
-		for (const result of results.slice(0, 100)) {
-			if (result.label && result.label !== currentLabel) {
-				currentLabel = result.label;
-				resultsEl.createDiv({ cls: "yh-epub-search-chapter", text: currentLabel });
-			}
-			const item = resultsEl.createEl("button", {
-				cls: "yh-epub-search-result",
-				attr: { type: "button" },
-			});
-			item.createSpan({ cls: "yh-epub-search-text", text: result.excerpt.slice(0, 160) });
-			if (result.cfi) {
-				item.addEventListener("click", () => this.host.onNavigate(result.cfi));
-			}
-		}
-	}
-
-	private async searchWithFoliate(
-		view: FoliateViewHandle,
-		query: string,
-		token: number,
-		resultsEl: HTMLElement,
-	): Promise<EpubSearchResult[]> {
-		const searcher = (view as unknown as { search?: (query: unknown) => unknown }).search;
-		if (typeof searcher !== "function") {
-			return [];
-		}
-
-		for (const argument of [query, { query }]) {
-			try {
-				const results = await this.consumeSearchResult(searcher.call(view, argument), token, resultsEl);
-				if (results.length > 0 || !isEpubSearchTokenCurrent(token, this.searchToken)) {
-					return results;
-				}
-			} catch (error) {
-				console.warn("yh-inklight: EPUB search failed", error);
-			}
-		}
-		return [];
-	}
-
-	private async consumeSearchResult(raw: unknown, token: number, resultsEl: HTMLElement): Promise<EpubSearchResult[]> {
-		const resolved = await raw;
-		if (resolved && typeof (resolved as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function") {
-			const results: EpubSearchResult[] = [];
-			const progressEl = resultsEl.createDiv({ cls: "yh-epub-search-progress", text: "搜索中…" });
-			try {
-				for await (const item of resolved as AsyncIterable<unknown>) {
-					if (!isEpubSearchTokenCurrent(token, this.searchToken) || this.disposed) {
-						return [];
+		if (!view || !query || this.composing) return;
+		const token = this.token;
+		this.busy(true);
+		this.status.setText("搜索中…");
+		this.timer = window.setTimeout(() => {
+			this.timer = undefined;
+			this.active = view;
+			const prior = pending.get(view) ?? Promise.resolve();
+			pending.set(view, prior.then(async () => {
+				if (token !== this.token) return;
+				try {
+					this.marked = view;
+					await this.search(view, query, token);
+				} catch {
+					if (token === this.token) {
+						this.results.empty();
+						this.status.setText("搜索失败，请重试");
 					}
-					if (item === "done") {
-						break;
-					}
-					if (item && typeof item === "object" && typeof (item as Record<string, unknown>).progress === "number") {
-						progressEl.textContent = `搜索中 ${Math.round(Number((item as Record<string, unknown>).progress) * 100)}%`;
-						continue;
-					}
-					results.push(...normalizeEpubSearchResults(item));
-					if (results.length >= 100) {
-						break;
+					view.clearSearch?.();
+				} finally {
+					if (token !== this.token) view.clearSearch?.();
+					else {
+						this.active = undefined;
+						this.busy(false);
 					}
 				}
-				return results;
-			} finally {
-				progressEl.remove();
-			}
-		}
-
-		return normalizeEpubSearchResults(resolved);
+			}));
+		}, delay);
 	}
 
-	private searchVisibleContents(query: string): EpubSearchResult[] {
-		const results: EpubSearchResult[] = [];
-		for (const content of this.host.getSearchContents()) {
-			if (!content.doc?.body) {
-				continue;
+	private async search(view: FoliateViewHandle, query: string, token: number) {
+		if (!view.search) {
+			let found = false;
+			for (const { doc } of this.host.getSearchContents()) {
+				const text = doc?.body?.innerText ?? "";
+				if (text.toLowerCase().includes(query.toLowerCase())) {
+					this.results.createDiv({ text: snippet(text, query) });
+					found = true;
+				}
 			}
-			const text = content.doc.body.textContent || "";
-			const lower = text.toLowerCase();
-			let index = lower.indexOf(query);
-			while (index >= 0 && results.length < 50) {
-				const start = Math.max(0, index - 40);
-				const end = Math.min(text.length, index + query.length + 60);
-				let excerpt = text.slice(start, end).replace(/\n/g, " ");
-				if (start > 0) excerpt = `…${excerpt}`;
-				if (end < text.length) excerpt = `${excerpt}…`;
-				results.push({ cfi: "", excerpt });
-				index = lower.indexOf(query, index + query.length);
-			}
-			if (results.length > 0) {
-				break;
-			}
+			this.status.setText(found ? "仅当前加载内容" : "当前加载内容无匹配");
+			return;
 		}
-		return results;
+		let count = 0;
+		let label = "";
+		for await (const batch of view.search({ query })) {
+			if (token !== this.token) return;
+			const group = batch as { subitems?: unknown[]; label?: string };
+			for (const raw of group?.subitems ?? [batch]) {
+				const hit = normalizeEpubSearchResult(raw, group?.label);
+				if (!hit) continue;
+				if (++count > 100) {
+					this.status.setText("仅显示前 100 条");
+					return;
+				}
+				if (hit.label && hit.label !== label) {
+					label = hit.label;
+					this.results.createDiv({ cls: "yh-reader-status", text: label });
+				}
+				const btn = this.results.createEl("button", { cls: "yh-epub-search-result", text: snippet(hit.excerpt || query, query) });
+				btn.disabled = !hit.cfi;
+				btn.addEventListener("click", () => this.host.onNavigate(hit.cfi));
+			}
+			this.status.setText("搜索中 · " + count);
+		}
+		this.status.setText(count ? count + " 条结果" : "未找到匹配内容");
 	}
 }

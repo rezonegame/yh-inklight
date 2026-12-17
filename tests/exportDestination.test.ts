@@ -169,3 +169,27 @@ test("a custom-folder export does not move with its source even if they share a 
   assert.equal(exported.path, "reading/book-notes.md");
   assert.equal(contents.get(exported.path), before);
 });
+
+test("filtered snapshots span pages, isolate sources, and never overwrite", async () => {
+  const { store, source, contents } = fixture();
+  const doc = await store.getDocument(source);
+  const highlights = Array.from({ length: 500 }, (_, i) => ({
+    id: String(i), color: "yellow", createdAt: "2026", anchor: { selectedText: "quote" + i, startOffset: i },
+  })) as typeof doc.highlights;
+  const cards = highlights.filter((_, i) => i % 6 === 5).map(highlight => ({
+    sourcePath: source.path, mode: "md", highlight, note: null, content: "",
+  }));
+  const documents = [{ ...doc, highlights }, { ...doc, highlights, filePath: "other/book.md" }];
+  const selection = store.prepareFilteredExport(documents, [...cards, cards[0]], "summary");
+  assert.equal(selection.count, 83);
+  const file = await selection.write(source, "", () => true);
+  const text = contents.get(file.path)!;
+  assert.deepEqual([...text.matchAll(/\^md-(\d+)/g)].map(m => m[1]).sort(), cards.map(c => c.highlight.id).sort());
+  assert.ok(!text.includes("other/"));
+  const second = await selection.write(source, "", () => true);
+  assert.notEqual(file.path, second.path);
+  await assert.rejects(selection.write(source, "", () => false), /重新确认/);
+  const empty = store.prepareFilteredExport(documents, cards, "notes-only");
+  assert.equal(empty.count, 0);
+  await assert.rejects(empty.write(source, "", () => true), /为空/);
+});

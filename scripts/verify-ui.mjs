@@ -28,16 +28,20 @@ const report = { engine: await browser.version(), suites: [], layouts: [], error
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true });
   const page = await context.newPage();
-  page.on("pageerror", error => report.errors.push(error.message));
+  page.on("pageerror", error => report.errors.push(error.stack ?? error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => Boolean(window.stability));
-  report.suites = await page.evaluate(() => window.stability.run());
+  await page.exposeFunction("captureUI", async name => {
+    if (!["u1-toc", "u1-search", "u1-list", "u1-grid"].includes(name)) throw new Error("Unexpected fixture");
+    await page.screenshot({ path: path.join(output, name + ".png"), clip: { x: 0, y: 0, width: name === "u1-grid" || name === "u1-list" ? 390 : 900, height: 740 } });
+  });
+  report.suites = await page.evaluate(() => window.stability.run(window.captureUI));
   await context.close();
   for (const [width, height, scale, label] of [[360, 760, 1, "phone360"], [390, 844, 1, "phone390"], [430, 932, 1, "phone430"], [390, 420, 1, "keyboard"], [390, 420, 1, "keyboard-filters"], [390, 844, 1, "keyboard-overlay"], [390, 844, 1, "keyboard-overlay-filters"], [390, 844, 1.3, "large-text"], [844, 390, 1, "landscape"], [844, 390, 1, "landscape-filters"], [768, 1024, 1, "tablet"], [1280, 800, 1, "desktop"]]) {
     const mobile = label !== "desktop";
     const layoutContext = await browser.newContext({ viewport: { width, height }, hasTouch: mobile });
     const layoutPage = await layoutContext.newPage();
-    layoutPage.on("pageerror", error => report.errors.push(error.message));
+    layoutPage.on("pageerror", error => report.errors.push(error.stack ?? error.message));
     await layoutPage.goto(`http://127.0.0.1:${server.address().port}/`);
     await layoutPage.waitForFunction(() => Boolean(window.stability));
     await layoutPage.evaluate(async ({ scale, mobile, overlay }) => {

@@ -385,19 +385,19 @@
   opacity: 0.68;
 }
 
-.yh-ov-card--yellow { background: #fffbea; }
-.yh-ov-card--orange { background: #fff4ea; }
-.yh-ov-card--pink { background: #fef0f5; }
-.yh-ov-card--green { background: #f0fff4; }
-.yh-ov-card--blue { background: #f0f4ff; }
-.yh-ov-card--purple { background: #f5f0ff; }
+.yh-ov-card--yellow .yh-ov-quote:not(.is-code) { background: #fffbea; }
+.yh-ov-card--orange .yh-ov-quote:not(.is-code) { background: #fff4ea; }
+.yh-ov-card--pink .yh-ov-quote:not(.is-code) { background: #fef0f5; }
+.yh-ov-card--green .yh-ov-quote:not(.is-code) { background: #f0fff4; }
+.yh-ov-card--blue .yh-ov-quote:not(.is-code) { background: #f0f4ff; }
+.yh-ov-card--purple .yh-ov-quote:not(.is-code) { background: #f5f0ff; }
 
-.theme-dark .yh-ov-card--yellow { background: #2a2500; }
-.theme-dark .yh-ov-card--orange { background: #2a1800; }
-.theme-dark .yh-ov-card--pink { background: #2a0018; }
-.theme-dark .yh-ov-card--green { background: #002a0d; }
-.theme-dark .yh-ov-card--blue { background: #00102a; }
-.theme-dark .yh-ov-card--purple { background: #15002a; }
+.theme-dark .yh-ov-card--yellow .yh-ov-quote:not(.is-code) { background: #2a2500; }
+.theme-dark .yh-ov-card--orange .yh-ov-quote:not(.is-code) { background: #2a1800; }
+.theme-dark .yh-ov-card--pink .yh-ov-quote:not(.is-code) { background: #2a0018; }
+.theme-dark .yh-ov-card--green .yh-ov-quote:not(.is-code) { background: #002a0d; }
+.theme-dark .yh-ov-card--blue .yh-ov-quote:not(.is-code) { background: #00102a; }
+.theme-dark .yh-ov-card--purple .yh-ov-quote:not(.is-code) { background: #15002a; }
 
 .yh-ov-card-head {
   display: flex;
@@ -1759,7 +1759,7 @@ span.yh-ov-expand-btn:hover {
 
 .bookshelf-list.bookshelf-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr));
   align-items: stretch;
 }
 
@@ -1820,6 +1820,8 @@ span.yh-ov-expand-btn:hover {
 }
 
 .bookshelf-grid .bookshelf-title {
+  line-height: 1.4;
+  min-height: 2.8em;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -1841,9 +1843,8 @@ span.yh-ov-expand-btn:hover {
 .bookshelf-grid .bookshelf-last-read,
 .bookshelf-grid .bookshelf-reading-time,
 .bookshelf-grid .bookshelf-remaining {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .bookshelf-item {
@@ -2160,11 +2161,7 @@ a.yh-epub-goto-link:hover {
   border-color: var(--interactive-accent);
 }
 
-.yh-epub-search-results {
-  max-height: 200px;
-  overflow-y: auto;
-  margin-top: 4px;
-}
+.yh-epub-search-results { margin-top: 4px; }
 
 .yh-epub-search-result {
   display: block;
@@ -2584,3 +2581,120 @@ a.yh-epub-goto-link:hover {
 .yh-epub-foliate-view::part(yh-epub-annotation-line) {
   pointer-events: none;
 }
+
+/* Shared reading surfaces. Keep theme variables local to the plugin. */
+:is(.yh-overview, .yh-epub-reader, .yh-epub-bookshelf-view, .yh-book-preview) {
+  --yh-action: #13756d;
+  --yh-active: color-mix(in srgb, var(--yh-action) 12%, var(--background-primary));
+}
+.theme-dark :is(.yh-overview, .yh-epub-reader, .yh-epub-bookshelf-view, .yh-book-preview) {
+  --yh-action: #6ad0c1;
+}
+:is(.yh-overview, .yh-epub-reader, .yh-epub-bookshelf-view, .yh-book-preview) :focus-visible {
+  outline: 2px solid var(--yh-action);
+  outline-offset: -2px;
+}
+.yh-epub-reader [hidden] { display: none !important; }
+.yh-epub-reader :is(.yh-epub-toc-item, .yh-epub-search-result) {
+  height: auto;
+  min-height: 36px;
+  padding-block: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  font-size: var(--yh-font-sm);
+  box-shadow: none;
+  border-inline-start: 3px solid transparent;
+}
+.yh-epub-reader:not(.yh-epub-eink) .yh-epub-toc-item.is-current {
+  color: var(--yh-action);
+  border-inline-start-color: currentColor;
+  background: var(--yh-active);
+}
+.yh-epub-reader:not(.yh-epub-eink) .yh-epub-sidebar-tab.is-active {
+  color: var(--yh-action);
+  border-bottom-color: currentColor;
+}
+.yh-reader-search-bar, .yh-preview-tools { display: flex; gap: 8px; align-items: center; }
+.yh-reader-search-bar input { min-width: 0; flex: 1; }
+.yh-reader-status {
+  font-size: var(--yh-font-xs);
+  margin: 8px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.yh-overview .yh-ov-card {
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  box-shadow: none;
+  padding: 12px;
+}
+.yh-overview .yh-ov-card:hover { border-color: var(--yh-action); }
+.yh-overview .yh-ov-quote:not(.is-code) { border-inline-start: 3px solid var(--yh-mark); font-size: var(--yh-font-sm); }
+.yh-ov-card--yellow { --yh-mark: #d6a529; }
+.yh-ov-card--orange { --yh-mark: #df8939; }
+.yh-ov-card--pink { --yh-mark: #da699a; }
+.yh-ov-card--green { --yh-mark: #42a980; }
+.yh-ov-card--blue { --yh-mark: #5097d0; }
+.yh-ov-card--purple { --yh-mark: #9969cb; }
+.yh-overview .yh-export-btn {
+  color: var(--background-primary);
+  background: var(--yh-action);
+  border-color: transparent;
+  box-shadow: none;
+}
+.yh-overview .yh-export-btn:hover { background: color-mix(in srgb, var(--yh-action) 88%, var(--text-normal)); }
+.yh-epub-bookshelf-view { container-type: inline-size; overflow-y: auto; }
+.bookshelf-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.bookshelf-count { font-weight: 400; font-variant-numeric: tabular-nums; }
+.bookshelf-view-bar .bookshelf-select { width: min(55%, 160px); }
+.bookshelf-view-switch { flex-shrink: 0; }
+.bookshelf-select { text-overflow: ellipsis; }
+.bookshelf-more { width: 100%; margin-top: 12px; }
+.bookshelf-grid .bookshelf-cover { width: min(100%, 184px); align-self: center; border-radius: 4px; }
+.bookshelf-cover-initial svg { width: 36px; height: 36px; }
+.bookshelf-grid .bookshelf-body { flex: auto; }
+.bookshelf-grid .bookshelf-meta { line-height: 1.5; }
+.bookshelf-percent { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.yh-epub-bookshelf-view:not(.yh-epub-eink) .bookshelf-item {
+  border: 1px solid transparent;
+  border-bottom-color: var(--background-modifier-border);
+  border-radius: 4px;
+  box-shadow: none;
+  background: transparent;
+}
+.yh-epub-bookshelf-view:not(.yh-epub-eink) .bookshelf-item:hover,
+.yh-epub-bookshelf-view:not(.yh-epub-eink) .bookshelf-view-button[aria-pressed="true"] {
+  background: var(--yh-active);
+  color: var(--yh-action);
+}
+.yh-epub-bookshelf-view:not(.yh-epub-eink) .bookshelf-progress-bar > div { background: var(--yh-action); }
+@container (min-width: 300px) {
+  .bookshelf-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 299px) {
+  .bookshelf-filters .bookshelf-select:last-child { grid-column: 1 / -1; }
+}
+.modal.yh-book-preview { width: min(420px, 94vw); max-height: 80dvh; overflow-wrap: anywhere; }
+.modal.yh-image-preview { width: min(1080px, 96vw); max-height: 94dvh; }
+.yh-preview-tools { justify-content: center; margin-bottom: 8px; }
+.yh-preview-frame { height: 66dvh; overflow: auto; overscroll-behavior: contain; }
+.yh-preview-frame img { display: block; max-width: none; max-height: none; object-fit: contain; margin-inline: auto; user-select: none; }
+.yh-book-preview.yh-epub-eink, .yh-book-preview.yh-epub-eink * {
+  color: black; background: white; box-shadow: none; transition: none !important; animation: none !important;
+}
+@media (max-width: 720px) {
+  .modal.yh-book-preview { position: fixed; bottom: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .yh-epub-bookshelf-view :is(button, select, input), .yh-book-preview :is(button, .modal-close-button),
+  .yh-epub-reader :is(.yh-epub-toc-item, .yh-epub-search-result, .yh-reader-search-bar button, .yh-epub-search-input) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+.yh-epub-reader:not(.yh-epub-eink) .yh-epub-progress-fill { background: var(--yh-action); }
+.yh-epub-reader .yh-epub-toolbar-title { flex: 1 1 0; min-width: 0; padding-inline: 0; }
+.yh-epub-reader .yh-epub-toolbar-btn { flex-shrink: 0; }
+.yh-epub-reader.yh-epub-eink, .yh-epub-bookshelf-view.yh-epub-eink { --yh-action: black; }
+.yh-epub-bookshelf-view.yh-epub-eink .bookshelf-progress-bar > div { background: black; }

@@ -4,12 +4,14 @@
  *          EpubFoliateLoader 的引擎加载与 EpubStylesheetInliner 的安全过滤、
  *          EpubThemeManager 的主题颜色解析、设备独立排版 profile 服务与本机封面缓存
  * [OUTPUT]: 对外提供 EpubReaderView，将 foliate-js 渲染引擎嵌入 Obsidian leaf，
- *          承载工具栏、侧边栏（目录/搜索）、阅读区（iframe）、进度条、
+ *          承载工具栏、分层目录、搜索、预览与会话返回、阅读区（iframe）、进度条、
  *          选区上下文菜单、标注 CRUD、进度持久化、阅读时间追踪及开书后异步封面缓存；搜索、选区、布局和 iframe 导航由专用控制器承载
  * [POS]: epub 模块的唯一视图入口，由插件主类通过 registerView 注册；SVG 高亮通过导出的 shadow parts 使用外部 CSS
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
+import { chapters, Chapter, currentChapterIndex, matchingChapters, rememberJump } from "./ReaderTools";
+import { EpubPreviews } from "./EpubPreviews";
 import { FileView, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 
 import {
@@ -40,6 +42,7 @@ import { inlineBlockedStylesheets, stripScriptsFromDocument } from "./EpubStyles
 import { EpubThemeManager } from "./EpubThemeManager";
 import {
 	createFoliateView,
+	guardPaginatorResize,
 	FoliateViewHandle,
 	openBookFromBuffer,
 	showFoliateStart,
@@ -78,18 +81,14 @@ interface ReadingTimeSnapshot {
 	lastFlushTimestamp: number;
 }
 
-interface FoliateTocItem {
-	label?: string;
-	href?: string;
-	subitems?: unknown[];
-}
 
 interface FoliateRelocateDetail {
 	cfi?: string;
 	index?: number;
 	fraction?: number;
+	section?: { current?: number };
 	range?: Range;
-	tocItem?: { label?: string };
+	tocItem?: { label?: string; href?: string };
 }
 
 interface FoliateLoadDetail {
@@ -154,6 +153,14 @@ export class EpubReaderView extends FileView {
 
 	// ---- 状态 ----
 
+	private outline: Chapter[] = [];
+	private currentHref = "";
+	private chapterButtons: HTMLButtonElement[] = [];
+	private activeChapter?: HTMLButtonElement;
+	private readonly previews = new EpubPreviews();
+	private readonly jumps: string[] = [];
+	private navigating = false;
+	private backButton?: HTMLButtonElement;
 	private tocEntries: TocSpineEntry[] = [];
 	private currentChapter = "";
 	private currentPercent = 0;
@@ -198,7 +205,8 @@ export class EpubReaderView extends FileView {
 	private sidebarContentEl!: HTMLElement;
 	private sidebarBackdropEl!: HTMLElement;
 	private readerContainerEl!: HTMLElement;
-	private progressEl!: HTMLElement;
+	private progressFill!: HTMLElement;
+	private progressText!: HTMLElement;
 
 	// ================================================================
 	// 构造 & 生命周期
@@ -235,7 +243,10 @@ export class EpubReaderView extends FileView {
 		this.navigationController = new EpubNavigationController({
 			getView: () => this.foliateView,
 			getFlow: () => this.currentFlowMode,
-			onNavigate: () => this.dismissContextMenu(),
+			onNavigate: () => {
+				this.cancelRestore();
+				this.dismissContextMenu();
+			},
 			onWheel: (event) => this.handleWheel(event),
 		});
 		this.readingProfile = getReadingProfile();
@@ -267,11 +278,7 @@ export class EpubReaderView extends FileView {
 
 		this.layoutController?.setLayout(next.flow, next.contentWidth);
 		this.applyFoliateAppearance();
-		if (view && previousCfi) {
-			window.setTimeout(() => {
-				if (this.foliateView === view) void view.goTo(previousCfi);
-			}, 0);
-		}
+		if (view && previousCfi) this.scheduleResizeRestore(previousCfi);
 		if (flowChanged && this.toolbarEl) {
 			this.renderToolbar();
 		}
@@ -368,6 +375,7 @@ export class EpubReaderView extends FileView {
 			this.configureFoliateView(this.foliateView);
 			this.registerFoliateEvents(this.foliateView);
 			await openBookFromBuffer(this.foliateView, arrayBuffer, file.name);
+			guardPaginatorResize(this.foliateView);
 			// The overlay lives in the renderer's closed shadow root. Forward its
 			// parts through foliate-view so Obsidian's styles.css can style it.
 			const renderer = this.foliateView.renderer as unknown as HTMLElement | undefined;
@@ -377,7 +385,10 @@ export class EpubReaderView extends FileView {
 			}
 			void this.cacheOpenedBookCover(file.path, sourceMtime, this.foliateView.book);
 			this.applyFoliateLayout();
-			this.tocEntries = this.buildFoliateTocEntries(this.foliateView.book?.toc ?? []);
+			const book = this.foliateView.book;
+			this.outline = chapters(book?.toc ?? [], book?.sections ?? []);
+			this.tocEntries = this.outline.filter(r => r.spineIndex >= 0).sort((a, b) => a.spineIndex - b.spineIndex);
+			this.resizeObserver?.observe(this.readerContainerEl);
 			this.applyFoliateAppearance();
 
 			await this.restoreProgress();
@@ -447,11 +458,11 @@ export class EpubReaderView extends FileView {
 		this.sidebarBackdropEl.addEventListener("click", () => this.setSidebarOpen(false));
 		if (typeof ResizeObserver !== "undefined") {
 			this.resizeObserver = new ResizeObserver(() => this.scheduleResizeRestore());
-			this.resizeObserver.observe(this.readerContainerEl);
 		}
-		// 脚注预览 popover 元素（Phase 4-B P3）
 
-		this.progressEl = this.containerEl.createDiv({ cls: "yh-epub-progress" });
+		const progress = this.containerEl.createDiv({ cls: "yh-epub-progress" });
+		this.progressFill = progress.createDiv({ cls: "yh-epub-progress-bar" }).createDiv({ cls: "yh-epub-progress-fill" });
+		this.progressText = progress.createDiv({ cls: "yh-epub-progress-text" });
 
 		this.navigationController.attachContainer(this.readerContainerEl);
 	}
@@ -471,6 +482,12 @@ export class EpubReaderView extends FileView {
 			attr: { type: "button", title: "切换侧边栏", "aria-label": "切换侧边栏" },
 		});
 		setIcon(toggleBtn, "menu");
+		const back = this.backButton = this.toolbarEl.createEl("button", {
+			cls: "yh-epub-toolbar-btn", attr: { "aria-label": "回到跳转前", title: "回到跳转前" },
+		});
+		setIcon(back, "arrow-left");
+		back.hidden = !this.canJumpBack();
+		back.addEventListener("click", () => this.jumpBack());
 		toggleBtn.addEventListener("click", () => this.toggleSidebar());
 
 		this.toolbarEl.createDiv({
@@ -530,9 +547,7 @@ export class EpubReaderView extends FileView {
 		this.sidebarOpen = open;
 		this.sidebarContainerEl.toggleClass("is-open", open);
 		this.sidebarBackdropEl.toggleClass("is-open", open);
-		if (open) {
-			this.renderSidebar();
-		}
+		this.renderSidebar();
 	}
 
 	private setSidebarTab(tab: "toc" | "search"): void {
@@ -544,14 +559,12 @@ export class EpubReaderView extends FileView {
 	}
 
 	private openSidebarTab(tab: "toc" | "search"): void {
-		this.activeSidebarTab = tab;
-		if (!this.sidebarOpen) {
-			this.setSidebarOpen(true);
+		if (!this.sidebarOpen || this.activeSidebarTab !== tab) {
+			this.sidebarOpen = true;
+			this.sidebarContainerEl.addClass("is-open");
+			this.sidebarBackdropEl.addClass("is-open");
+			this.setSidebarTab(tab);
 		}
-		this.sidebarContainerEl.querySelectorAll<HTMLElement>(".yh-epub-sidebar-tab").forEach((button) => {
-			button.toggleClass("is-active", button.dataset.tab === tab);
-		});
-		this.renderSidebar();
 		if (tab === "search") {
 			this.searchController?.focus();
 		}
@@ -564,14 +577,14 @@ export class EpubReaderView extends FileView {
 		this.searchController?.dispose();
 		this.searchController = null;
 		this.sidebarContentEl.empty();
+		this.activeChapter = undefined;
+		this.chapterButtons = [];
+		if (!this.sidebarOpen) return;
 		if (this.activeSidebarTab === "search") {
 			this.searchController = new EpubSearchController(this.sidebarContentEl, {
 				getFoliateView: () => this.foliateView,
 				getSearchContents: () => this.collectFoliateDocs().map((doc) => ({ doc })),
-				onNavigate: (cfi) => {
-					if (this.foliateView) void this.foliateView.goTo(cfi);
-					this.closeSidebarOnCoarsePointer();
-				},
+				onNavigate: (cfi) => void this.jump(cfi, true),
 			});
 			this.searchController.render();
 			return;
@@ -581,49 +594,71 @@ export class EpubReaderView extends FileView {
 
 	refreshAnnotationsFromStore(): void {
 		this.refreshRenditionAnnotations();
-		this.renderSidebar();
 	}
 
 	/**
 	 * 渲染目录列表，点击条目跳转到对应章节。
 	 */
 	private renderTocList(): void {
-		if (this.tocEntries.length === 0) {
-			this.sidebarContentEl.createDiv({ cls: "yh-epub-empty", text: "未找到目录信息。" });
+		const root = this.sidebarContentEl;
+		if (!this.outline.length) {
+			root.createDiv({ cls: "yh-epub-empty", text: "未找到目录信息。" });
 			return;
 		}
+		const input = this.outline.length > 30 ? root.createEl("input", {
+			cls: "yh-epub-search-input", attr: { type: "search", placeholder: "筛选目录", "aria-label": "筛选目录" },
+		}) : null;
+		const status = root.createDiv({ cls: "yh-reader-status", attr: { role: "status" } });
+		const list = root.createDiv({ cls: "yh-epub-toc-list" });
+		this.chapterButtons = this.outline.map(entry => {
+			const item = list.createEl("button", { cls: "yh-epub-toc-item", text: entry.label, title: entry.label });
+			item.disabled = !entry.href;
+			item.style.paddingInlineStart = (8 + Math.min(entry.depth, 4) * 12) + "px";
+			item.addEventListener("click", () => void this.jump(entry.href, true));
+			return item;
+		});
+		const filter = () => {
+			const visible = matchingChapters(this.outline, input?.value ?? "");
+			this.chapterButtons.forEach((el, i) => el.hidden = !visible.has(i));
+			status.setText(visible.size ? "显示 " + visible.size + " / " + this.outline.length : "没有匹配章节");
+		};
+		input?.addEventListener("input", filter);
+		filter();
+		this.markChapter();
+		this.activeChapter?.scrollIntoView({ block: "nearest" });
+	}
 
-		const list = this.sidebarContentEl.createDiv({ cls: "yh-epub-toc-list" });
-
-		for (const entry of this.tocEntries) {
-			const item = list.createEl("button", {
-				cls: "yh-epub-toc-item",
-				text: entry.label,
-				attr: { type: "button" },
-			});
-			item.addEventListener("click", () => {
-				this.navigateToSpineIndex(entry.spineIndex);
-				this.closeSidebarOnCoarsePointer();
-			});
-		}
+	private markChapter(): void {
+		if (!this.chapterButtons.length) return;
+		const next = this.chapterButtons[currentChapterIndex(this.outline, this.currentHref, this.currentSectionIndex)];
+		if (next === this.activeChapter) return;
+		this.activeChapter?.removeClass("is-current");
+		this.activeChapter?.removeAttribute("aria-current");
+		next?.addClass("is-current");
+		next?.setAttribute("aria-current", "location");
+		this.activeChapter = next;
 	}
 
 	private closeSidebarOnCoarsePointer(): void {
-		if (window.matchMedia?.("(pointer: coarse)").matches) {
+		if (this.containerEl.clientWidth <= 720 || window.matchMedia?.("(pointer: coarse)").matches) {
 			this.setSidebarOpen(false);
 		}
 	}
 
-	private scheduleResizeRestore(): void {
-		if (!this.foliateView || !this.currentCfi) {
-			return;
-		}
-		if (this.resizeRestoreTimer !== null) {
-			window.clearTimeout(this.resizeRestoreTimer);
-		}
+	private cancelRestore(): void {
+		if (this.resizeRestoreTimer !== null) window.clearTimeout(this.resizeRestoreTimer);
+		this.resizeRestoreTimer = null;
+		this.restoreAnchor = "";
+	}
+
+	private restoreAnchor = "";
+	private scheduleResizeRestore(anchor = this.currentCfi): void {
+		if (!this.foliateView || !anchor || this.navigating) return;
+		if (this.resizeRestoreTimer !== null) window.clearTimeout(this.resizeRestoreTimer);
+		this.restoreAnchor ||= anchor;
 		this.resizeRestoreTimer = window.setTimeout(() => {
-			this.resizeRestoreTimer = null;
-			const cfi = this.currentCfi;
+			const cfi = this.restoreAnchor;
+			this.cancelRestore();
 			this.layoutController?.apply();
 			if (this.foliateView && cfi) {
 				void this.foliateView.goTo(cfi);
@@ -654,6 +689,7 @@ export class EpubReaderView extends FileView {
 	 * 注册 foliate 事件：section load、位置变更、标注绘制、标注点击。
 	 */
 	private registerFoliateEvents(view: FoliateViewHandle): void {
+		view.addEventListener("link", this.handleLink);
 		view.addEventListener("load", this.handleFoliateLoad as EventListener);
 		view.addEventListener("relocate", this.handleFoliateRelocate as EventListener);
 		view.addEventListener("draw-annotation", this.handleFoliateDrawAnnotation as EventListener);
@@ -815,7 +851,6 @@ export class EpubReaderView extends FileView {
 		try {
 			await this.store.addEpubHighlight(this.file, annotation);
 			this.renderAnnotationOnRendition(annotation);
-			this.renderSidebar();
 			this.refreshAnnotations();
 			this.offerAnnotationUndo(this.file, annotation.id, "高亮");
 		} catch (error) {
@@ -872,7 +907,6 @@ export class EpubReaderView extends FileView {
 				try {
 					await this.store.addEpubComment(this.file!, annotation);
 					this.renderAnnotationOnRendition(annotation);
-					this.renderSidebar();
 					this.refreshAnnotations();
 					this.offerAnnotationUndo(this.file!, annotation.id, "批注");
 				} catch (error) {
@@ -948,7 +982,6 @@ export class EpubReaderView extends FileView {
 				this.removeFoliateAnnotation(annotation);
 			}
 			this.refreshRenditionAnnotations();
-			this.renderSidebar();
 			this.refreshAnnotations();
 			new Notice("标注已删除");
 		} catch (error) {
@@ -993,10 +1026,14 @@ export class EpubReaderView extends FileView {
 	private handleRelocated(detail: FoliateRelocateDetail): void {
 		const cfi = normalizeCfi(detail?.cfi);
 		const percent = normalizePercent(detail?.fraction ?? this.currentPercent);
-		const spineIndex = typeof detail.index === "number" ? detail.index : this.currentSectionIndex;
+		const spineIndex = detail.section?.current ?? detail.index ?? this.currentSectionIndex;
+		const href = detail.tocItem?.href ?? "";
+		const changed = this.currentHref !== href || this.currentSectionIndex !== spineIndex;
 
 		this.currentCfi = cfi || this.currentCfi;
 		this.currentSectionIndex = Number.isFinite(spineIndex) ? spineIndex : 0;
+		this.currentHref = href;
+		if (changed) this.markChapter();
 		this.currentChapter = detail?.tocItem?.label ?? resolveChapterLabel(this.tocEntries, this.currentSectionIndex);
 		this.currentPercent = percent;
 
@@ -1010,24 +1047,11 @@ export class EpubReaderView extends FileView {
 	 * @param percent - 当前进度百分比（0-1）
 	 */
 	private updateProgressBar(percent: number): void {
-		this.progressEl.empty();
-
-		const bar = this.progressEl.createDiv({ cls: "yh-epub-progress-bar" });
-		bar.createDiv({
-			cls: "yh-epub-progress-fill",
-		});
-		const fill = bar.querySelector<HTMLElement>(".yh-epub-progress-fill");
-		if (fill) {
-			fill.style.width = `${Math.round(percent * 100)}%`;
-		}
-
-		const percentText = `${Math.round(percent * 100)}%`;
+		const width = Math.round(percent * 100) + "%";
 		const remaining = this.formatRemainingTime();
-
-		this.progressEl.createDiv({
-			cls: "yh-epub-progress-text",
-			text: remaining ? `${percentText}  ·  ${remaining}` : percentText,
-		});
+		const text = remaining ? width + "  ·  " + remaining : width;
+		if (this.progressFill.style.width !== width) this.progressFill.style.width = width;
+		if (this.progressText.textContent !== text) this.progressText.setText(text);
 	}
 
 	/**
@@ -1210,6 +1234,7 @@ export class EpubReaderView extends FileView {
 	 * 翻到下一页。
 	 */
 	private nextPage(): void {
+		this.cancelRestore();
 		if (!this.foliateView) {
 			return;
 		}
@@ -1221,6 +1246,7 @@ export class EpubReaderView extends FileView {
 	 * 翻到上一页。
 	 */
 	private prevPage(): void {
+		this.cancelRestore();
 		if (!this.foliateView) {
 			return;
 		}
@@ -1232,17 +1258,44 @@ export class EpubReaderView extends FileView {
 	// 导航
 	// ================================================================
 
-	/**
-	 * 导航到指定的 spine index 位置。
-	 *
-	 * @param spineIndex - 目标章节的 spine 索引
-	 */
-	private navigateToSpineIndex(spineIndex: number): void {
-		if (!this.foliateView) {
-			return;
-		}
-		void this.foliateView.goTo(spineIndex);
+	canJumpBack(): boolean {
+		return this.jumps.length > 0 && !this.navigating;
 	}
+
+	jumpBack(): void {
+		if (this.canJumpBack()) void this.jump(this.jumps[this.jumps.length - 1], false, true);
+	}
+
+	private async jump(target: string, close = false, back = false): Promise<void> {
+		const view = this.foliateView;
+		if (!view || this.navigating || !target) return;
+		this.cancelRestore();
+		const from = this.currentCfi;
+		this.navigating = true;
+		try {
+			const result = await view.goTo(target);
+			if (this.foliateView !== view) return;
+			if (!result) throw new Error("Unresolved destination");
+			if (back) this.jumps.pop();
+			else if (from !== target && from !== this.currentCfi) rememberJump(this.jumps, from);
+			if (close) this.closeSidebarOnCoarsePointer();
+		} catch {
+			if (this.foliateView === view) new Notice("无法定位到该位置。");
+		} finally {
+			if (this.foliateView === view) {
+				this.navigating = false;
+				if (this.backButton) this.backButton.hidden = !this.canJumpBack();
+			}
+		}
+	}
+
+	private handleLink = (event: Event): void => {
+		const href = (event as CustomEvent<{ href?: string }>).detail?.href;
+		if (href && !event.defaultPrevented && event.cancelable) {
+			event.preventDefault();
+			void this.jump(href);
+		}
+	};
 
 	/**
 	 * 导航到指定标注的位置。
@@ -1265,7 +1318,7 @@ export class EpubReaderView extends FileView {
 			return;
 		}
 
-		void this.foliateView.goTo(annotation.anchor.cfiRange);
+		void this.jump(annotation.anchor.cfiRange);
 	}
 
 	// ================================================================
@@ -1379,27 +1432,19 @@ export class EpubReaderView extends FileView {
 	 * @param cfiRange - CFI 范围字符串
 	 */
 	navigateToCfi(cfiRange: string): void {
-		if (!this.foliateView) {
-			return;
-		}
-		try {
-			void this.foliateView.goTo(cfiRange);
-		} catch (error) {
-			console.warn("yh-inklight: navigateToCfi failed", error);
-		}
+		void this.jump(cfiRange);
 	}
 
 	/**
 	 * 外部标注变更后刷新本视图。
 	 * 供共用 AnnotationSidebarView 删除/编辑 EPUB 标注后调用，
-	 * 重新从 sidecar 读取标注并重绘 foliate 高亮层 + 内嵌侧栏。
+	 * 重新从 sidecar 读取标注并重绘 foliate 高亮层，保留当前目录和搜索状态。
 	 */
 	refreshExternalAnnotations(): void {
 		if (!this.file || !this.foliateView) {
 			return;
 		}
 		this.refreshRenditionAnnotations();
-		this.renderSidebar();
 	}
 
 	/** 设置页保存 EPUB 排版后，同步已打开的阅读视图。 */
@@ -1426,11 +1471,19 @@ export class EpubReaderView extends FileView {
 	 */
 	private destroyRendition(): void {
 		this.resizeObserver?.disconnect();
-		this.resizeObserver = null;
-		if (this.resizeRestoreTimer !== null) {
-			window.clearTimeout(this.resizeRestoreTimer);
-			this.resizeRestoreTimer = null;
-		}
+		this.currentCfi = this.currentHref = this.currentChapter = "";
+		this.currentSectionIndex = this.currentPercent = this.readingTimeSeconds = 0;
+		this.lastFlushTimestamp = Date.now();
+		if (this.progressFill) this.updateProgressBar(0);
+		this.currentLoadedDoc = null;
+		this.jumps.length = 0;
+		this.navigating = false;
+		this.outline = [];
+		this.tocEntries = [];
+		this.chapterButtons = [];
+		this.activeChapter = undefined;
+		this.previews.dispose();
+		this.cancelRestore();
 		if (this.progressSaveTimer !== null) {
 			window.clearTimeout(this.progressSaveTimer);
 			this.progressSaveTimer = null;
@@ -1452,6 +1505,7 @@ export class EpubReaderView extends FileView {
 
 		if (this.foliateView) {
 			try {
+				this.foliateView.removeEventListener("link", this.handleLink);
 				this.foliateView.removeEventListener("load", this.handleFoliateLoad as EventListener);
 				this.foliateView.removeEventListener("relocate", this.handleFoliateRelocate as EventListener);
 				this.foliateView.removeEventListener("draw-annotation", this.handleFoliateDrawAnnotation as EventListener);
@@ -1468,35 +1522,6 @@ export class EpubReaderView extends FileView {
 		}
 	}
 
-	private buildFoliateTocEntries(tocItems: FoliateTocItem[]): TocSpineEntry[] {
-		const entries: TocSpineEntry[] = [];
-		const walk = (items: FoliateTocItem[]) => {
-			for (const item of items) {
-				const index = this.resolveFoliateHrefIndex(item.href);
-				if (index !== null) {
-					entries.push({ label: (item.label ?? "").trim() || `章节 ${index + 1}`, spineIndex: index });
-				}
-				if (item.subitems?.length) {
-					walk(item.subitems.filter((child): child is FoliateTocItem => typeof child === "object" && child !== null));
-				}
-			}
-		};
-		walk(tocItems);
-		return [...entries].sort((a, b) => a.spineIndex - b.spineIndex);
-	}
-
-	private resolveFoliateHrefIndex(href: string | undefined): number | null {
-		if (!href || !this.foliateView?.book?.sections) {
-			return null;
-		}
-		const normalizedHref = href.split("#")[0];
-		const index = this.foliateView.book.sections.findIndex((section) => {
-			const id = String(section.id ?? "");
-			return id === href || id === normalizedHref || id.endsWith(normalizedHref);
-		});
-		return index >= 0 ? index : null;
-	}
-
 	private handleFoliateLoad = (event: Event): void => {
 		const detail = (event as CustomEvent<FoliateLoadDetail>).detail;
 		const doc = detail?.doc;
@@ -1507,6 +1532,7 @@ export class EpubReaderView extends FileView {
 		this.currentLoadedDoc = doc;
 		stripScriptsFromDocument(doc);
 		void inlineBlockedStylesheets({ document: doc });
+		this.previews.attach(this.app, doc, this.currentEinkMode);
 		this.selectionController.attach(doc, index);
 		this.navigationController.attachDocument(doc);
 		this.handleRendered();
