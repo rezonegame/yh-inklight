@@ -7,7 +7,6 @@
 
 import { Component, ItemView, MarkdownRenderer, MarkdownView, Menu, Notice, Platform, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 
-import { renderReadingPanelSwitch } from "./readingPanelSwitch";
 import type OverlayAnnotationsPlugin from "../../main";
 import { isReadingNoteSource } from "../readingNotes/readingNoteBinding";
 import { formatTime } from "../utils/format";
@@ -487,7 +486,7 @@ export class AnnotationSidebarView extends ItemView {
 
   private renderHeader(container: Element, file: TFile | null): void {
     const header = container.createDiv({ cls: "yh-ov-head" });
-    renderReadingPanelSwitch(header, "annotations", () => void this.plugin.activateBookshelf());
+    header.createSpan({ cls: "yh-ov-title", text: "墨光批注" });
     const actions = header.createDiv({ cls: "yh-ov-head-actions" });
 
     if (file && isReadingNoteSource(file)) {

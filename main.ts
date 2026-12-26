@@ -176,7 +176,6 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         () => this.settings.pdfProgressTracking,
         this.bookCoverCache,
         `${this.manifest.id}:library-view:v1:${encodeURIComponent(vaultKey)}`,
-        () => void this.activateSidebar(),
       ),
     );
     this.registerEditorExtension([
