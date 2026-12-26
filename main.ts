@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
- * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和 vault 事件
+ * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
  * [POS]: 插件装配根，协调模块但不修改用户 Markdown 原文；撤销通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -100,7 +100,6 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   private bookCoverCache!: BookCoverCache;
   repair!: AnchorRepairView;
   private lastSelection: SelectionSnapshot | null = null;
-  private readonly renameMigrationTimers = new Map<TFile, { oldPath: string; timer: number }>();
   private annotationUndo: {
     filePath: string;
     annotationId: string;
@@ -270,8 +269,6 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     this.health?.close();
     this.repair?.dispose();
     this.readingNoteSync?.dispose();
-    for (const pending of this.renameMigrationTimers.values()) window.clearTimeout(pending.timer);
-    this.renameMigrationTimers.clear();
     this.toolbar?.destroy();
     this.popover?.destroy();
     void this.bookCoverCache?.close();
@@ -637,25 +634,19 @@ export default class OverlayAnnotationsPlugin extends Plugin {
           return;
         }
 
-        const prior = this.renameMigrationTimers.get(file);
-        if (prior) window.clearTimeout(prior.timer);
-        const firstOldPath = prior?.oldPath ?? oldPath;
-        const timer = window.setTimeout(async () => {
-          this.renameMigrationTimers.delete(file);
-          try {
-            this.readingNoteSync.cancel(firstOldPath);
-            await this.store.migrateFilePath(firstOldPath, file);
-            await this.readingNoteLifecycle.onSourceRenamed(file, firstOldPath);
-            if (this.lastOpenedReadingNote?.sourcePath === firstOldPath) {
-              this.lastOpenedReadingNote.sourcePath = file.path;
-            }
-            await this.refreshAnnotations();
-          } catch (error) {
-            console.error("yh-inklight: file rename migration failed", error);
-            new Notice("文件改名后的批注或阅读笔记迁移失败，请检查来源链接");
+        const destination = file.path;
+        try {
+          this.readingNoteSync.cancel(oldPath);
+          await this.store.migrateFilePath(oldPath, file, document =>
+            this.readingNoteLifecycle.onSourceRenamed(file, oldPath, document));
+          if (this.lastOpenedReadingNote?.sourcePath === oldPath) {
+            this.lastOpenedReadingNote.sourcePath = destination;
           }
-        }, 100);
-        this.renameMigrationTimers.set(file, { oldPath: firstOldPath, timer });
+          if (file.path === destination) await this.refreshAnnotations();
+        } catch (error) {
+          console.error("yh-inklight: file rename migration failed", error);
+          new Notice("批注迁移未完成，请备份 .obsidian-annotations 并核对来源与阅读笔记", 8000);
+        }
       }),
     );
 

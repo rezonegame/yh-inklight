@@ -212,3 +212,122 @@ test("source rename does not rename a bound reading note with a legacy export fi
 function timeForTest(): string {
   return "2026-09-25T08:00:00.000Z";
 }
+
+for (const stage of ["backup", "copy", "index", "note", "remove", "case-index"]) {
+  test("rename survives restart after failure at " + stage, async () => {
+    const { vault, file, store, sidecar, adapter } = await seeded("Before.epub");
+    file.path = stage === "case-index" ? "before.epub" : "books/after.epub";
+    const target = store.toSidecarPath(file.path);
+    const raw = adapter.files.get(sidecar);
+    const write = adapter.write.bind(adapter);
+    const remove = adapter.remove.bind(adapter);
+    adapter.failBackup = stage === "backup";
+    adapter.write = async (path, data) => {
+      if ((stage === "copy" && path === target) || (stage.endsWith("index") && path.endsWith("/index.json"))) throw Error(stage);
+      await write(path, data);
+    };
+    if (stage === "remove") adapter.remove = async () => { throw Error(stage); };
+    await assert.rejects(store.migrateFilePath("Before.epub", file, async () => {
+      if (stage === "note") throw Error(stage);
+    }));
+    assert.equal(adapter.files.get(stage === "case-index" ? sidecar + ".bak" : sidecar), raw);
+    adapter.failBackup = false;
+    adapter.write = write;
+    adapter.remove = remove;
+    const restarted = new AnnotationStore(createApp(vault) as never);
+    await restarted.initialize();
+    await restarted.migrateFilePath("Before.epub", file);
+    const [doc] = await restarted.getIndexedDocuments();
+    assert.equal(doc.filePath, file.path);
+    assert.deepEqual(doc.epubHighlights.map(h => h.id), ["original"]);
+    if (target !== sidecar) assert.equal(adapter.files.has(sidecar), false);
+  });
+}
+
+test("remote edits before cleanup prevent deletion", async () => {
+  const { file, store, sidecar, adapter } = await seeded("before.epub");
+  file.path = "after.epub";
+  const remote = JSON.parse(adapter.files.get(sidecar)!);
+  remote.epubHighlights.push(highlight("remote", "并发"));
+  await assert.rejects(store.migrateFilePath("before.epub", file, async () => {
+    adapter.files.set(sidecar, JSON.stringify(remote));
+  }));
+  assert.equal(adapter.files.get(sidecar), JSON.stringify(remote));
+});
+
+test("unknown sidecar owner blocks rename without replacing backups", async () => {
+  const { file, store, sidecar, adapter } = await seeded("before.epub");
+  adapter.files.set(sidecar, "{}");
+  adapter.files.set(sidecar + ".bak", "recoverable");
+  file.path = "after.epub";
+  const snapshot = new Map(adapter.files);
+  await assert.rejects(store.migrateFilePath("before.epub", file));
+  assert.deepEqual(adapter.files, snapshot);
+});
+
+async function seeded(path: string) {
+  const vault = new FakeVault();
+  const file = vault.source;
+  file.path = path;
+  file.extension = path.split(".").pop()!;
+  const store = new AnnotationStore(createApp(vault) as never);
+  await store.initialize();
+  await store.addEpubHighlight(file, highlight("original", "保留"));
+  return { vault, store, file, adapter: vault.adapter, sidecar: store.toSidecarPath(path) };
+}
+
+for (const name of ["Test.md", "Book.epub", "PDF.pdf", "长路径".repeat(35) + "/Book.epub"]) {
+  test("case-only rename keeps one verified sidecar: " + name.slice(-12), async () => {
+    const { vault, store, file, adapter, sidecar } = await seeded(name);
+    const before = adapter.files.get(sidecar);
+    assert.ok(before);
+    adapter.remove = async () => assert.fail("same sidecar must not be removed");
+    file.path = name.toLowerCase();
+    await store.migrateFilePath(name, file);
+    assert.equal(adapter.files.get(sidecar + ".bak"), before);
+    assert.equal(store.getCachedDocument(name), null);
+    const cold = new AnnotationStore(createApp(vault) as never);
+    await cold.initialize();
+    const docs = await cold.getIndexedDocuments();
+    assert.deepEqual(docs.map(d => d.filePath), [file.path]);
+    assert.equal(docs[0].epubHighlights[0].id, "original");
+  });
+}
+
+for (const [a,b] of [["a/b.md","a__b.md"],["a__b.md","a/b.md"],["Book.epub","book.epub"]]) {
+  test("foreign owner blocked on disk and in cache: " + a, async () => {
+    const { vault, store, file, adapter } = await seeded(a);
+    const foreign = new FakeFile(b);
+    vault.getAbstractFileByPath = p => p === a ? file : p === b ? foreign : null;
+    const snapshot = new Map(adapter.files);
+    assert.equal(store.getCachedDocument(b), null);
+    for (const reader of [store, new AnnotationStore(createApp(vault) as never)]) {
+      await assert.rejects(reader.getDocument(foreign));
+      await assert.rejects(reader.addEpubHighlight(foreign, highlight("wrong", "冲突")));
+    }
+    assert.deepEqual(adapter.files, snapshot);
+  });
+}
+
+test("migration never overwrites an occupied destination", async () => {
+  const { store, file, adapter, sidecar } = await seeded("old.pdf");
+  file.path = "other/new.pdf";
+  adapter.files.set(store.toSidecarPath(file.path), JSON.stringify({ ...JSON.parse(adapter.files.get(sidecar)!), filePath: file.path }));
+  const snapshot = new Map(adapter.files);
+  await assert.rejects(store.migrateFilePath("old.pdf", file));
+  assert.deepEqual(adapter.files, snapshot);
+});
+
+test("rapid moves serialize with additions and reject stale saves", async () => {
+  const { store, file, adapter, sidecar } = await seeded("a.epub");
+  const stale = await store.getDocument(file);
+  file.path = "b.epub";
+  const first = store.migrateFilePath("a.epub", file);
+  file.path = "other/c.epub";
+  await Promise.all([first, store.migrateFilePath("b.epub", file),
+    store.addEpubHighlight(file, highlight("during", "追加"))]);
+  await assert.rejects(store.saveDocument(stale));
+  assert.equal(adapter.files.has(sidecar), false);
+  assert.equal(adapter.files.has(store.toSidecarPath("b.epub")), false);
+  assert.deepEqual((await store.getFreshDocument(file)).epubHighlights.map(h => h.id).sort(), ["during", "original"]);
+});

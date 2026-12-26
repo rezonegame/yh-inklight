@@ -4,7 +4,7 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.12**: Annotations and the reading library now use Obsidian’s native tabs without a second switcher.
+**0.24.13**: Safer annotation storage when renaming or moving a source file.
 
 Use the highlighter and books icons in the left ribbon to open annotations and the reading library.
 
@@ -61,6 +61,11 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.13
+
+- Case-only renames update the existing annotation file in place. Moves verify the destination before cleanup. No bulk migration or new storage format.
+- Conflicting paths stop the operation instead of mixing annotations. Back up `.obsidian-annotations` and check the source paths before retrying.
 
 ### 0.24.12
 

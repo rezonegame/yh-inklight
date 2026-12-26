@@ -10785,16 +10785,20 @@ var AnnotationStore = class {
   }
   async getDocument(file) {
     const filePath = this.normalizeVaultPath(file.path);
+    await this.documentWrites.get(this.toSidecarPath(filePath));
+    if (file.path !== filePath) return this.getDocument(file);
     const cacheKey = this.toCacheKey(filePath);
     const cached = this.documents.get(cacheKey);
     if (cached) {
       return cached;
     }
     const document2 = await this.readDocumentFromDisk(file);
+    if (file.path !== filePath || this.documentWrites.has(this.toSidecarPath(filePath))) return this.getDocument(file);
     this.documents.set(cacheKey, document2);
-    return this.documents.get(cacheKey);
+    return document2;
   }
   async getFreshDocument(file) {
+    await this.documentWrites.get(this.toSidecarPath(file.path));
     return this.readDocumentFromDisk(file);
   }
   async repairAnchors(file, change, source, valid) {
@@ -10832,24 +10836,25 @@ var AnnotationStore = class {
   async saveDocument(document2) {
     await this.enqueueDocument(document2.filePath, async () => {
       const file = this.app.vault.getAbstractFileByPath(this.normalizeVaultPath(document2.filePath));
-      if (!(file instanceof import_obsidian12.TFile)) {
-        await this.persistDocument(document2);
-        return;
-      }
+      if (!(file instanceof import_obsidian12.TFile) || file.path !== document2.filePath) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\u6216\u5220\u9664\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
       const cached = this.documents.get(this.toCacheKey(file.path));
       const base = cached ? cloneDocument2(cached) : await this.readDocumentFromDisk(file);
       const intended = this.normalizeDocument(cloneDocument2(document2), file.path);
       const disk = await this.readDocumentFromDisk(file);
+      if (file.path !== document2.filePath) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
       await this.persistDocument(mergeAnnotationDocuments(base, intended, disk));
     });
   }
   async mutateDocument(file, updater) {
-    return this.enqueueDocument(file.path, async () => {
+    const path = file.path;
+    return this.enqueueDocument(path, async () => {
+      if (file.path !== path) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
       const cached = this.documents.get(this.toCacheKey(file.path));
       const base = cached ? cloneDocument2(cached) : await this.readDocumentFromDisk(file);
       const intended = this.normalizeDocument(updater(cloneDocument2(base)), file.path);
       const disk = await this.readDocumentFromDisk(file);
       const nextDocument = mergeAnnotationDocuments(base, intended, disk);
+      if (file.path !== path) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
       await this.persistDocument(nextDocument);
       if (this.annotationChangeListener && readingAnnotationsChanged(disk, nextDocument)) {
         try {
@@ -10889,7 +10894,7 @@ var AnnotationStore = class {
     try {
       await this.ensureStoreDir();
       if (await this.app.vault.adapter.exists(sidecarPath)) {
-        await this.backupExistingJson(sidecarPath, this.toBackupPath(sidecarPath));
+        await this.backupExistingJson(sidecarPath, filePath);
       }
       await this.app.vault.adapter.write(sidecarPath, JSON.stringify(normalized, null, 2));
       const persisted = await this.readExistingJson(sidecarPath);
@@ -11002,30 +11007,60 @@ var AnnotationStore = class {
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
     }));
   }
-  async migrateFilePath(oldPath, file) {
-    const normalizedOldPath = this.normalizeVaultPath(oldPath);
-    const oldSidecar = this.toSidecarPath(normalizedOldPath);
-    const oldDocument = await this.readJson(oldSidecar, null);
-    if (!oldDocument) {
-      return;
-    }
-    const nextDocument = {
-      ...oldDocument,
-      filePath: this.normalizeVaultPath(file.path),
-      fileHash: await this.hashFile(file),
-      lastModified: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    await this.saveDocument(nextDocument);
-    await this.deleteIfExists(oldSidecar);
-    await this.enqueueIndexWrite(async () => {
-      const files = { ...this.index.files };
-      delete files[normalizedOldPath];
-      const nextIndex = { ...this.index, files };
-      await this.writeIndex(nextIndex);
-      this.index = nextIndex;
-    });
-    this.documents.delete(this.toCacheKey(normalizedOldPath));
-    await this.migrateExcerptFile(normalizedOldPath, this.normalizeVaultPath(file.path), oldDocument.readingNoteBinding?.notePath);
+  async migrateFilePath(oldPath, file, updateNote) {
+    const from = this.normalizeVaultPath(oldPath);
+    const to = this.normalizeVaultPath(file.path);
+    if (from === to) return;
+    await this.enqueueDocument(from, async () => {
+      const adapter = this.app.vault.adapter;
+      const source = this.toSidecarPath(from);
+      const target = this.toSidecarPath(to);
+      const same = source === target;
+      if (!await adapter.exists(source)) return;
+      const raw = await adapter.read(source);
+      const old = JSON.parse(raw);
+      const backup = this.toBackupPath(source);
+      const prior = same && old?.filePath === to && await adapter.exists(backup) ? JSON.parse(await adapter.read(backup)) : null;
+      const resumed = prior?.filePath === from && JSON.stringify(this.normalizeDocument(prior, to), null, 2) === raw;
+      if (!resumed) this.assertOwner(old, from);
+      const previous = this.app.vault.getAbstractFileByPath(from);
+      if (previous && previous !== file) throw new Error("\u539F\u8DEF\u5F84\u4ECD\u6709\u5176\u4ED6\u6587\u4EF6\uFF0C\u5DF2\u505C\u6B62\u8FC1\u79FB");
+      const next = this.normalizeDocument(old, to);
+      const content = JSON.stringify(next, null, 2);
+      const occupied = !same && await adapter.exists(target);
+      if (occupied && (!await adapter.exists(backup) || await adapter.read(backup) !== raw || await adapter.read(target) !== content)) throw new Error("\u76EE\u6807\u6279\u6CE8\u5DF2\u5B58\u5728\uFF0C\u5DF2\u4FDD\u7559\u4E24\u4E2A\u6587\u4EF6");
+      if (!same && !occupied && await adapter.exists(this.toBackupPath(target))) {
+        const archived = JSON.parse(await adapter.read(this.toBackupPath(target)));
+        this.assertOwner(archived, to);
+      }
+      if (!resumed && !occupied) {
+        await this.backupExistingJson(source, from);
+        if (await adapter.read(source) !== raw || !same && await adapter.exists(target)) {
+          throw new Error("\u8FC1\u79FB\u671F\u95F4\u6279\u6CE8\u5DF2\u53D8\u5316");
+        }
+        await adapter.write(target, content);
+      }
+      this.verifyPersistedDocument(next, await this.readExistingJson(target), target);
+      await this.enqueueIndexWrite(async () => {
+        const files = { ...this.index.files };
+        delete files[from];
+        files[to] = this.toIndexEntry(next, target);
+        const updated = { ...this.index, files };
+        await this.writeIndex(updated);
+        this.index = updated;
+      });
+      this.documents.delete(this.toCacheKey(from));
+      this.documents.set(this.toCacheKey(to), next);
+      this.changeVersion++;
+      await updateNote?.(next);
+      await this.migrateExcerptFile(from, to, next.readingNoteBinding?.notePath);
+      if (!same) {
+        if (await adapter.read(target) !== content || await adapter.read(source) !== raw) {
+          throw new Error("\u8FC1\u79FB\u671F\u95F4\u6279\u6CE8\u5DF2\u53D8\u5316\uFF0C\u5DF2\u4FDD\u7559\u539F\u6587\u4EF6");
+        }
+        await adapter.remove(source);
+      }
+    }, to);
   }
   /**
    * 重命名/移动源文件后，把对应的摘录导出文件一并迁移：
@@ -11074,6 +11109,7 @@ var AnnotationStore = class {
         }
       } catch (error) {
         console.warn("yh-inklight: migrate excerpt file failed", candidatePath, error);
+        throw error;
       }
     }
   }
@@ -11335,6 +11371,7 @@ ${body}`;
     await this.app.vault.adapter.write(INDEX_PATH, JSON.stringify(nextIndex, null, 2));
   }
   verifyPersistedDocument(expected, persisted, sidecarPath) {
+    this.assertOwner(persisted, expected.filePath);
     const normalizedPersisted = this.normalizeDocument(persisted, expected.filePath);
     if (JSON.stringify(normalizedPersisted) !== JSON.stringify(expected)) {
       throw new Error(`Persisted sidecar verification failed: ${sidecarPath}`);
@@ -11353,7 +11390,8 @@ ${body}`;
     }
   }
   async readDocumentFromDisk(file) {
-    const sidecarPath = this.toSidecarPath(file.path);
+    const source = file.path;
+    const sidecarPath = this.toSidecarPath(source);
     if (!await this.app.vault.adapter.exists(sidecarPath)) {
       return this.createEmptyDocument(file);
     }
@@ -11361,16 +11399,27 @@ ${body}`;
     if (!document2 || typeof document2 !== "object") {
       throw new AnnotationStoreReadError(sidecarPath, new Error("Invalid sidecar document"));
     }
-    return this.normalizeDocument(document2, file.path);
+    this.assertOwner(document2, source);
+    return this.normalizeDocument(document2, source);
   }
   toBackupPath(path) {
     return (0, import_obsidian12.normalizePath)(`${path}.bak`);
   }
-  async backupExistingJson(path, backupPath) {
-    const normalizedPath = (0, import_obsidian12.normalizePath)(path);
-    const raw = await this.app.vault.adapter.read(normalizedPath);
-    JSON.parse(raw);
-    await this.app.vault.adapter.write((0, import_obsidian12.normalizePath)(backupPath), raw);
+  assertOwner(document2, source) {
+    if (document2?.filePath === source) return;
+    this.documents.delete(this.toCacheKey(source));
+    new import_obsidian12.Notice("\u6279\u6CE8\u6587\u4EF6\u6765\u6E90\u51B2\u7A81\uFF0C\u5DF2\u505C\u6B62\u8BFB\u5199\u3002\u8BF7\u5907\u4EFD .obsidian-annotations \u5E76\u6838\u5BF9\u6765\u6E90\u8DEF\u5F84\u3002", 8e3);
+    throw new AnnotationStoreReadError(this.toSidecarPath(source), new Error("\u6279\u6CE8\u6765\u6E90\u4E0D\u5339\u914D"));
+  }
+  async backupExistingJson(path, source) {
+    const adapter = this.app.vault.adapter;
+    const raw = await adapter.read(path);
+    this.assertOwner(JSON.parse(raw), source);
+    const backup = this.toBackupPath(path);
+    await adapter.write(backup, raw);
+    if (await adapter.read(backup) !== raw || await adapter.read(path) !== raw) {
+      throw new Error("\u5907\u4EFD\u5931\u8D25\u6216\u6279\u6CE8\u5DF2\u53D8\u5316");
+    }
   }
   async backupRawFile(path, backupPath) {
     const raw = await this.app.vault.adapter.read((0, import_obsidian12.normalizePath)(path));
@@ -11411,16 +11460,14 @@ ${body}`;
       await this.app.vault.adapter.remove(normalizedPath);
     }
   }
-  enqueueDocument(filePath, task) {
-    const key = this.toCacheKey(filePath);
-    const previous = this.documentWrites.get(key) ?? Promise.resolve();
-    const next = previous.catch(() => void 0).then(task);
+  enqueueDocument(filePath, task, destination = filePath) {
+    const keys = /* @__PURE__ */ new Set([this.toSidecarPath(filePath), this.toSidecarPath(destination)]);
+    const previous = Array.from(keys, (key) => this.documentWrites.get(key));
+    const next = Promise.all(previous).then(task);
     const tail = next.then(() => void 0, () => void 0);
-    this.documentWrites.set(key, tail);
+    for (const key of keys) this.documentWrites.set(key, tail);
     void tail.then(() => {
-      if (this.documentWrites.get(key) === tail) {
-        this.documentWrites.delete(key);
-      }
+      for (const key of keys) if (this.documentWrites.get(key) === tail) this.documentWrites.delete(key);
     });
     return next;
   }
@@ -11445,7 +11492,7 @@ ${body}`;
     return (0, import_obsidian12.normalizePath)(filePath);
   }
   toCacheKey(filePath) {
-    return this.normalizeVaultPath(filePath).toLowerCase();
+    return this.normalizeVaultPath(filePath);
   }
   async hashString(content) {
     return this.hashBytes(new TextEncoder().encode(content));
@@ -16631,10 +16678,10 @@ var ReadingNoteLifecycle = class {
       new import_obsidian24.Notice(`\u9605\u8BFB\u7B14\u8BB0\u5DF2\u5220\u9664\uFF0C${source.basename} \u7684\u7ED1\u5B9A\u5DF2\u6E05\u9664\uFF1B\u4E0B\u6B21\u6279\u6CE8\u4F1A\u521B\u5EFA\u65B0\u7B14\u8BB0\uFF0C\u624B\u5199\u5185\u5BB9\u4E0D\u4F1A\u6062\u590D\u3002`);
     }
   }
-  async onSourceRenamed(source, oldPath) {
+  async onSourceRenamed(source, oldPath, snapshot) {
     if (!isReadingNoteSource(source)) return;
-    if (!await this.store.getExistingDocument(source)) return;
-    const document2 = await this.store.getFreshDocument(source);
+    if (!snapshot && !await this.store.getExistingDocument(source)) return;
+    const document2 = snapshot ?? await this.store.getFreshDocument(source);
     const notePath = document2.readingNoteBinding?.notePath;
     if (!notePath) return;
     const note = this.app.vault.getAbstractFileByPath(notePath);
@@ -16642,7 +16689,11 @@ var ReadingNoteLifecycle = class {
       throw new Error(`\u7ED1\u5B9A\u7684\u9605\u8BFB\u7B14\u8BB0\u4E0D\u5B58\u5728\uFF1A${notePath}`);
     }
     const projection = renderReadingNoteProjection(document2, this.getTags());
-    await this.app.vault.process(note, (content) => rewriteReadingNoteSource(content, oldPath, source.path, projection));
+    await this.app.vault.process(note, (content) => {
+      const current = readReadingNoteIdentity(content).sourcePath;
+      const from = current === document2.filePath ? current : oldPath;
+      return rewriteReadingNoteSource(content, from, document2.filePath, projection);
+    });
   }
 };
 
@@ -16834,7 +16885,6 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.settings = DEFAULT_SETTINGS;
     this.lastOpenedReadingNote = null;
     this.lastSelection = null;
-    this.renameMigrationTimers = /* @__PURE__ */ new Map();
     this.annotationUndo = null;
   }
   async onload() {
@@ -16992,8 +17042,6 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.health?.close();
     this.repair?.dispose();
     this.readingNoteSync?.dispose();
-    for (const pending2 of this.renameMigrationTimers.values()) window.clearTimeout(pending2.timer);
-    this.renameMigrationTimers.clear();
     this.toolbar?.destroy();
     this.popover?.destroy();
     void this.bookCoverCache?.close();
@@ -17325,25 +17373,18 @@ ${lines.slice(0, 8).join("\n")}`);
         if (!isMarkdown && !isBook && ext !== "pdf") {
           return;
         }
-        const prior = this.renameMigrationTimers.get(file);
-        if (prior) window.clearTimeout(prior.timer);
-        const firstOldPath = prior?.oldPath ?? oldPath;
-        const timer = window.setTimeout(async () => {
-          this.renameMigrationTimers.delete(file);
-          try {
-            this.readingNoteSync.cancel(firstOldPath);
-            await this.store.migrateFilePath(firstOldPath, file);
-            await this.readingNoteLifecycle.onSourceRenamed(file, firstOldPath);
-            if (this.lastOpenedReadingNote?.sourcePath === firstOldPath) {
-              this.lastOpenedReadingNote.sourcePath = file.path;
-            }
-            await this.refreshAnnotations();
-          } catch (error) {
-            console.error("yh-inklight: file rename migration failed", error);
-            new import_obsidian25.Notice("\u6587\u4EF6\u6539\u540D\u540E\u7684\u6279\u6CE8\u6216\u9605\u8BFB\u7B14\u8BB0\u8FC1\u79FB\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u6765\u6E90\u94FE\u63A5");
+        const destination = file.path;
+        try {
+          this.readingNoteSync.cancel(oldPath);
+          await this.store.migrateFilePath(oldPath, file, (document2) => this.readingNoteLifecycle.onSourceRenamed(file, oldPath, document2));
+          if (this.lastOpenedReadingNote?.sourcePath === oldPath) {
+            this.lastOpenedReadingNote.sourcePath = destination;
           }
-        }, 100);
-        this.renameMigrationTimers.set(file, { oldPath: firstOldPath, timer });
+          if (file.path === destination) await this.refreshAnnotations();
+        } catch (error) {
+          console.error("yh-inklight: file rename migration failed", error);
+          new import_obsidian25.Notice("\u6279\u6CE8\u8FC1\u79FB\u672A\u5B8C\u6210\uFF0C\u8BF7\u5907\u4EFD .obsidian-annotations \u5E76\u6838\u5BF9\u6765\u6E90\u4E0E\u9605\u8BFB\u7B14\u8BB0", 8e3);
+        }
       })
     );
     this.registerEvent(

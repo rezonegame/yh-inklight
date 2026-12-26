@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Vault 文件改名/删除事件、sidecar 显式绑定与阅读笔记投影
- * [OUTPUT]: 保守迁移笔记路径和来源链接，删除笔记时清除绑定
+ * [OUTPUT]: 使用迁移快照保守更新笔记路径和来源链接，删除笔记时清除绑定
  * [POS]: readingNotes 生命周期编排层，不恢复已删除的手写内容
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -8,9 +8,10 @@
 import { App, Notice, TAbstractFile, TFile, TFolder } from "obsidian";
 
 import type { AnnotationStore } from "../storage/annotationStore";
+import type { FileAnnotationDocument } from "../storage/types";
 import type { AnnotationTagDefinition } from "../tags/tagDomain";
 import { isReadingNoteSource } from "./readingNoteBinding";
-import { rewriteReadingNoteSource } from "./readingNoteIdentity";
+import { readReadingNoteIdentity, rewriteReadingNoteSource } from "./readingNoteIdentity";
 import { renderReadingNoteProjection } from "./readingNoteProjection";
 import type { ReadingNoteSync } from "./readingNoteSync";
 
@@ -68,10 +69,10 @@ export class ReadingNoteLifecycle {
     }
   }
 
-  async onSourceRenamed(source: TFile, oldPath: string): Promise<void> {
+  async onSourceRenamed(source: TFile, oldPath: string, snapshot?: FileAnnotationDocument): Promise<void> {
     if (!isReadingNoteSource(source)) return;
-    if (!(await this.store.getExistingDocument(source))) return;
-    const document = await this.store.getFreshDocument(source);
+    if (!snapshot && !(await this.store.getExistingDocument(source))) return;
+    const document = snapshot ?? await this.store.getFreshDocument(source);
     const notePath = document.readingNoteBinding?.notePath;
     if (!notePath) return;
     const note = this.app.vault.getAbstractFileByPath(notePath);
@@ -79,7 +80,11 @@ export class ReadingNoteLifecycle {
       throw new Error(`绑定的阅读笔记不存在：${notePath}`);
     }
     const projection = renderReadingNoteProjection(document, this.getTags());
-    await this.app.vault.process(note, (content) =>
-      rewriteReadingNoteSource(content, oldPath, source.path, projection));
+    await this.app.vault.process(note, (content) => {
+      const current = readReadingNoteIdentity(content).sourcePath;
+      // A retry may follow a completed note update but failed sidecar cleanup.
+      const from = current === document.filePath ? current : oldPath;
+      return rewriteReadingNoteSource(content, from, document.filePath, projection);
+    });
   }
 }
