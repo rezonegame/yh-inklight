@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
- * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、改名保护、索引、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
+ * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、修订校验、冲突重试、改名保护、索引、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
  * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -11,7 +11,8 @@ import { assertReadingNoteIdentity } from "../readingNotes/readingNoteIdentity";
 import { createAnnotationUri } from "../links/annotationLink";
 import { AnnotationTagDefinition, resolveAnnotationTag } from "../tags/tagDomain";
 import { AnchorChange, applyRepair } from "./anchorRepair";
-import { mergeAnnotationDocuments } from "./documentMerge";
+import { relocateDocumentAnchors } from "../anchor/textAnchor";
+import { anchorPatches, AnnotationConflict, mergeAnnotationDocuments, mergeEdit } from "./documentMerge";
 import { normalizeExportFolder } from "./exportDestination";
 import {
   AnnotationIndex,
@@ -89,6 +90,7 @@ export class AnnotationStore {
   private indexWriteTail: Promise<unknown> = Promise.resolve();
   private index: AnnotationIndex = EMPTY_INDEX;
   private changeVersion = 0;
+  private readonly revisions = new WeakMap<TFile, number>();
   private annotationChangeListener: ((file: TFile) => void) | null = null;
 
   constructor(
@@ -212,6 +214,8 @@ export class AnnotationStore {
 
     const document = await this.readDocumentFromDisk(file);
     if (file.path !== filePath || this.documentWrites.has(this.toSidecarPath(filePath))) return this.getDocument(file);
+    const committed = this.documents.get(cacheKey);
+    if (committed) return committed;
     this.documents.set(cacheKey, document);
     return document;
   }
@@ -248,24 +252,36 @@ export class AnnotationStore {
         return content;
       });
       this.documents.delete(this.toCacheKey(file.path));
-      this.changeVersion++;
       if (await adapter.read(path) !== content) throw new Error("写入后内容已变化，请重新检查");
+      this.changeVersion++;
       // Counts, timestamps and file hash are unchanged, so the index stays untouched.
       this.documents.set(this.toCacheKey(file.path), this.normalizeDocument(next, file.path));
     });
   }
 
-  async saveDocument(document: FileAnnotationDocument): Promise<void> {
-    await this.enqueueDocument(document.filePath, async () => {
-      const file = this.app.vault.getAbstractFileByPath(this.normalizeVaultPath(document.filePath));
-      if (!(file instanceof TFile) || file.path !== document.filePath) throw new Error("来源已改名或删除，请重新打开");
-
-      const cached = this.documents.get(this.toCacheKey(file.path));
-      const base = cached ? cloneDocument(cached) : await this.readDocumentFromDisk(file);
-      const intended = this.normalizeDocument(cloneDocument(document), file.path);
-      const disk = await this.readDocumentFromDisk(file);
-      if (file.path !== document.filePath) throw new Error("来源已改名，请重新打开");
-      await this.persistDocument(mergeAnnotationDocuments(base, intended, disk));
+  async relocateMarkdown(file: TFile): Promise<boolean> {
+    const path = file.path;
+    const revision = file.stat?.mtime;
+    const generation = (this.revisions.get(file) ?? 0) + 1;
+    this.revisions.set(file, generation);
+    const valid = () => this.revisions.get(file) === generation && file.stat?.mtime === revision &&
+      file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+    const snapshot = await this.getDocument(file);
+    if (!valid()) return false;
+    const source = await this.app.vault.cachedRead(file);
+    if (!valid()) return false;
+    const fileHash = await this.hashString(source);
+    if (!valid()) return false;
+    const moved = relocateDocumentAnchors(source, snapshot);
+    const highlight = anchorPatches(snapshot.highlights, moved.highlights);
+    const comment = anchorPatches(snapshot.comments, moved.comments);
+    return this.enqueueDocument(path, async () => {
+      const result = await this.commitChanges(file, disk => ({
+        ...disk, fileHash, lastModified: new Date().toISOString(),
+        highlights: disk.highlights.map(highlight),
+        comments: disk.comments.map(comment),
+      }), valid);
+      return !!result;
     });
   }
 
@@ -275,22 +291,19 @@ export class AnnotationStore {
   ): Promise<FileAnnotationDocument> {
     const path = file.path;
     return this.enqueueDocument(path, async () => {
-      if (file.path !== path) throw new Error("来源已改名，请重试");
-      const cached = this.documents.get(this.toCacheKey(file.path));
-      const base = cached ? cloneDocument(cached) : await this.readDocumentFromDisk(file);
-      const intended = this.normalizeDocument(updater(cloneDocument(base)), file.path);
-      const disk = await this.readDocumentFromDisk(file);
-      const nextDocument = mergeAnnotationDocuments(base, intended, disk);
-      if (file.path !== path) throw new Error("来源已改名，请重试");
-      await this.persistDocument(nextDocument);
-      if (this.annotationChangeListener && readingAnnotationsChanged(disk, nextDocument)) {
-        try {
-          this.annotationChangeListener(file);
-        } catch (error) {
-          console.error("yh-inklight: failed to schedule reading note sync", error);
-        }
+      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+      if (!valid()) throw new Error("来源已改名，请重试");
+      const base = this.documents.get(this.toCacheKey(path)) ?? await this.readDocumentFromDisk(file);
+      let intended: FileAnnotationDocument;
+      try {
+        intended = this.normalizeDocument(updater(cloneDocument(base)), path);
+      } catch (error) {
+        if (error instanceof AnnotationConflict) new Notice(error.message);
+        throw error;
       }
-      return this.getCachedDocument(file.path) ?? nextDocument;
+      const result = await this.commitChanges(file, disk => mergeAnnotationDocuments(base, intended, disk), valid);
+      if (!result) throw new Error("来源已改名，请重试");
+      return result;
     });
   }
 
@@ -317,37 +330,83 @@ export class AnnotationStore {
     return results;
   }
 
-  private async persistDocument(document: FileAnnotationDocument): Promise<void> {
-    const filePath = this.normalizeVaultPath(document.filePath);
-    const sidecarPath = this.toSidecarPath(filePath);
-    const normalized = this.normalizeDocument(document, filePath);
-
+  private async commitChanges(
+    file: TFile,
+    derive: (disk: FileAnnotationDocument) => FileAnnotationDocument,
+    valid: () => boolean,
+  ): Promise<FileAnnotationDocument | null> {
+    const path = file.path;
+    const key = this.toCacheKey(path);
+    const adapter = this.app.vault.adapter;
+    const sidecar = this.toSidecarPath(path);
+    const changed = new Error("写入期间批注已变化");
     try {
       await this.ensureStoreDir();
-      if (await this.app.vault.adapter.exists(sidecarPath)) {
-        await this.backupExistingJson(sidecarPath, filePath);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!valid()) return null;
+        const { raw, disk } = await this.readSnapshot(file);
+        if (!valid()) return null;
+        const next = this.normalizeDocument(derive(disk), path);
+        const content = JSON.stringify(next, null, 2);
+        if (raw === null) {
+          if (await adapter.exists(sidecar)) continue;
+          if (!valid()) return null;
+          await adapter.write(sidecar, content);
+        } else {
+          const backup = this.toBackupPath(sidecar);
+          await adapter.write(backup, raw);
+          if (await adapter.read(backup) !== raw) throw new Error("备份校验失败");
+          try {
+            await adapter.process(sidecar, latest => {
+              if (!valid() || latest !== raw) throw changed;
+              return content;
+            });
+          } catch (error) {
+            if (error === changed) continue;
+            throw error;
+          }
+        }
+        this.verifyPersistedDocument(next, await this.readExistingJson<FileAnnotationDocument>(sidecar), sidecar);
+        this.documents.set(key, next);
+        this.changeVersion++;
+        await this.indexCommittedDocument(next, sidecar);
+        if (this.annotationChangeListener && readingAnnotationsChanged(disk, next)) {
+          try {
+            this.annotationChangeListener(file);
+          } catch (error) {
+            console.error("yh-inklight: failed to schedule reading note sync", error);
+          }
+        }
+        return next;
       }
-      await this.app.vault.adapter.write(sidecarPath, JSON.stringify(normalized, null, 2));
-      const persisted = await this.readExistingJson<FileAnnotationDocument>(sidecarPath);
-      this.verifyPersistedDocument(normalized, persisted, sidecarPath);
+      if (!valid()) return null;
+      throw changed;
+    } catch (error) {
+      this.documents.delete(key);
+      if (error instanceof AnnotationStoreReadError) throw error;
+      if (error instanceof AnnotationConflict || error === changed) {
+        new Notice("批注存在并发更改，已停止写入。请保留本地内容，重新打开并核对后重试。");
+        throw error;
+      }
+      new Notice(`无法确认批注已保存，请检查写入权限或同步状态：${sidecar}`);
+      throw new AnnotationStoreWriteError(sidecar, error);
+    }
+  }
+
+  private async indexCommittedDocument(document: FileAnnotationDocument, sidecar: string): Promise<void> {
+    try {
       await this.enqueueIndexWrite(async () => {
         const nextIndex: AnnotationIndex = {
           ...this.index,
-          files: {
-            ...this.index.files,
-            [normalized.filePath]: this.toIndexEntry(normalized, sidecarPath),
-          },
+          files: { ...this.index.files, [document.filePath]: this.toIndexEntry(document, sidecar) },
         };
         await this.writeIndex(nextIndex);
         this.index = nextIndex;
       });
     } catch (error) {
-      new Notice(`墨光批注未保存，请检查写入权限或同步状态：${sidecarPath}`);
-      throw new AnnotationStoreWriteError(sidecarPath, error);
+      console.error("yh-inklight: index update failed after sidecar commit", error);
+      new Notice("批注已保存，但索引更新失败。请检查同步状态和写入权限。");
     }
-
-    this.documents.set(this.toCacheKey(normalized.filePath), normalized);
-    this.changeVersion += 1;
   }
 
   async addHighlight(file: TFile, highlight: HighlightAnnotation): Promise<FileAnnotationDocument> {
@@ -382,18 +441,18 @@ export class AnnotationStore {
     }));
   }
 
-  async updatePdfComment(file: TFile, comment: PdfCommentAnnotation): Promise<FileAnnotationDocument> {
+  async updatePdfComment(file: TFile, comment: PdfCommentAnnotation, before?: PdfCommentAnnotation): Promise<FileAnnotationDocument> {
     return this.mutateDocument(file, (document) => ({
       ...document,
-      pdfComments: document.pdfComments.map((item) => (item.id === comment.id ? comment : item)),
+      pdfComments: before ? mergeEdit(before, comment, document.pdfComments) : document.pdfComments.map((item) => (item.id === comment.id ? comment : item)),
       lastModified: new Date().toISOString(),
     }));
   }
 
-  async updateComment(file: TFile, comment: CommentAnnotation): Promise<FileAnnotationDocument> {
+  async updateComment(file: TFile, comment: CommentAnnotation, before?: CommentAnnotation): Promise<FileAnnotationDocument> {
     return this.mutateDocument(file, (document) => ({
       ...document,
-      comments: document.comments.map((item) => (item.id === comment.id ? comment : item)),
+      comments: before ? mergeEdit(before, comment, document.comments) : document.comments.map((item) => (item.id === comment.id ? comment : item)),
       lastModified: new Date().toISOString(),
     }));
   }
@@ -600,10 +659,10 @@ export class AnnotationStore {
     }));
   }
 
-  async updateEpubComment(file: TFile, comment: EpubCommentAnnotation): Promise<FileAnnotationDocument> {
+  async updateEpubComment(file: TFile, comment: EpubCommentAnnotation, before?: EpubCommentAnnotation): Promise<FileAnnotationDocument> {
     return this.mutateDocument(file, (document) => ({
       ...document,
-      epubComments: document.epubComments.map((item) => (item.id === comment.id ? comment : item)),
+      epubComments: before ? mergeEdit(before, comment, document.epubComments) : document.epubComments.map((item) => (item.id === comment.id ? comment : item)),
       lastModified: new Date().toISOString(),
     }));
   }
@@ -906,18 +965,26 @@ export class AnnotationStore {
   }
 
   private async readDocumentFromDisk(file: TFile): Promise<FileAnnotationDocument> {
+    return (await this.readSnapshot(file)).disk;
+  }
+
+  private async readSnapshot(file: TFile) {
     const source = file.path;
     const sidecarPath = this.toSidecarPath(source);
-    if (!(await this.app.vault.adapter.exists(sidecarPath))) {
-      return this.createEmptyDocument(file);
+    const adapter = this.app.vault.adapter;
+    if (!(await adapter.exists(sidecarPath))) {
+      return { raw: null, disk: await this.createEmptyDocument(file) };
     }
-
-    const document = await this.readJson<FileAnnotationDocument | null>(sidecarPath, null);
-    if (!document || typeof document !== "object") {
-      throw new AnnotationStoreReadError(sidecarPath, new Error("Invalid sidecar document"));
+    try {
+      const raw = await adapter.read(sidecarPath);
+      const document = JSON.parse(raw) as FileAnnotationDocument;
+      this.assertOwner(document, source);
+      return { raw, disk: this.normalizeDocument(document, source) };
+    } catch (error) {
+      if (error instanceof AnnotationStoreReadError) throw error;
+      new Notice(`墨光批注无法读取 ${sidecarPath}，已停止写入以保护批注数据。`);
+      throw new AnnotationStoreReadError(sidecarPath, error);
     }
-    this.assertOwner(document, source);
-    return this.normalizeDocument(document, source);
   }
 
   private toBackupPath(path: string): string {

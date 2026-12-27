@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian ItemView、AnnotationStore 数据与插件主类回调
- * [OUTPUT]: 对外提供 AnnotationSidebarView，将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示
+ * [OUTPUT]: 对外提供 AnnotationSidebarView，将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示；编辑保留原始基准
  * [POS]: 右侧 Leaf 总览与资料库切换；来源保持、派生卡片缓存、分页与移动抽屉交互，过期异步查询不可回写
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -961,7 +961,7 @@ export class AnnotationSidebarView extends ItemView {
         ...tagFields,
         title: tag ? legacyTitleForTag(tag.id) ?? (card.note as PdfCommentAnnotation).title : (card.note as PdfCommentAnnotation).title,
         updatedAt: new Date().toISOString(),
-      });
+      }, card.note as PdfCommentAnnotation);
       return;
     }
 
@@ -972,7 +972,7 @@ export class AnnotationSidebarView extends ItemView {
         ...tagFields,
         title: tag ? legacyTitleForTag(tag.id) ?? (card.note as CommentAnnotation).title : (card.note as CommentAnnotation).title,
         updatedAt: new Date().toISOString(),
-      });
+      }, card.note as CommentAnnotation);
       return;
     }
 
@@ -983,7 +983,7 @@ export class AnnotationSidebarView extends ItemView {
         ...tagFields,
         noteType: tag ? legacyNoteTypeForTag(tag.id) ?? (card.note as EpubCommentAnnotation).noteType : (card.note as EpubCommentAnnotation).noteType,
         updatedAt: new Date().toISOString(),
-      });
+      }, card.note as EpubCommentAnnotation);
       return;
     }
 

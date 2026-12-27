@@ -1,6 +1,6 @@
 /**
  * [INPUT]: sidecar 文档的旧快照、本地修改结果与磁盘最新快照
- * [OUTPUT]: 保留并发新增、按稳定 ID 合并修改并保护阅读笔记绑定的安全文档
+ * [OUTPUT]: 按稳定 ID 和字段合并，拒绝同字段冲突；只向仍匹配的锚点应用定位补丁
  * [POS]: storage 纯逻辑层，不依赖 Obsidian runtime
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -19,6 +19,25 @@ const ARRAY_FIELDS = [
 ] as const;
 
 type WithId = { id: string };
+
+export class AnnotationConflict extends Error {
+  constructor(id: string) {
+    super("批注已发生冲突，请核对后重试：" + id);
+  }
+}
+
+type Mark = FileAnnotationDocument["highlights"][number];
+
+export function anchorPatches(before: Mark[], after: Mark[]) {
+  const patches = new Map(before.map(({ id, anchor, orphaned }, i) => [
+    id, { anchor, orphaned, next: after[i].anchor, flag: after[i].orphaned },
+  ]));
+  return <T extends Mark>(item: T): T => {
+    const patch = patches.get(item.id);
+    if (!patch || patch.orphaned !== item.orphaned || !documentsEqual(patch.anchor, item.anchor)) return item;
+    return { ...item, anchor: patch.next, orphaned: patch.flag };
+  };
+}
 
 /**
  * Merge one updater result onto the document that was actually on disk.
@@ -73,32 +92,48 @@ export function mergeAnnotationDocuments(
   return merged;
 }
 
+export function mergeEdit<T extends WithId>(before: T, edited: T, current: T[]): T[] {
+  if (before.id !== edited.id || !current.some(item => item.id === before.id)) throw new AnnotationConflict(before.id);
+  const merged = mergeIdArray([before], [edited], current.filter(item => item.id === before.id));
+  return current.map(item => item.id === before.id ? merged[0] : item);
+}
+
 function mergeIdArray<T extends WithId>(base: T[], intended: T[], disk: T[]): T[] {
   const baseById = new Map(base.map((item) => [item.id, item]));
   const intendedById = new Map(intended.map((item) => [item.id, item]));
   const diskById = new Map(disk.map((item) => [item.id, item]));
-  const localRemoved = new Set<string>();
-  const localChanged = new Map<string, T>();
-
-  for (const [id] of baseById) {
-    if (!intendedById.has(id)) {
-      localRemoved.add(id);
-    }
+  if (baseById.size !== base.length || intendedById.size !== intended.length || diskById.size !== disk.length) {
+    throw new AnnotationConflict("重复 ID");
   }
-
-  for (const [id, item] of intendedById) {
-    const baseItem = baseById.get(id);
-    if (!baseItem || !documentsEqual(item, baseItem)) {
-      localChanged.set(id, item);
-    }
-  }
-
   const result = new Map(diskById);
-  for (const id of localRemoved) {
+  for (const [id, original] of baseById) {
+    if (intendedById.has(id)) continue;
+    if (diskById.has(id) && !documentsEqual(original, diskById.get(id))) throw new AnnotationConflict(id);
     result.delete(id);
   }
-  for (const [id, item] of localChanged) {
-    result.set(id, item);
+  for (const [id, item] of intendedById) {
+    const original = baseById.get(id);
+    const remote = diskById.get(id);
+    if (documentsEqual(item, original) || documentsEqual(item, remote)) continue;
+    if (documentsEqual(original, remote)) {
+      result.set(id, item);
+      continue;
+    }
+    if (!original || !remote) throw new AnnotationConflict(id);
+    const merged = { ...remote };
+    for (const key of new Set([...Object.keys(original), ...Object.keys(item)] as (keyof T)[])) {
+      if (documentsEqual(item[key], original[key])) continue;
+      if (!documentsEqual(remote[key], original[key]) && !documentsEqual(remote[key], item[key])) {
+        if (key === "updatedAt") {
+          Object.assign(merged, { updatedAt: latestTimestamp(String(item[key]), String(remote[key])) });
+          continue;
+        }
+        throw new AnnotationConflict(id);
+      }
+      if (key in item) merged[key] = item[key];
+      else delete merged[key];
+    }
+    result.set(id, merged);
   }
 
   const orderedIds: string[] = [];

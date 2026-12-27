@@ -10549,6 +10549,22 @@ var ARRAY_FIELDS = [
   "bookmarks",
   "canvasNodes"
 ];
+var AnnotationConflict = class extends Error {
+  constructor(id) {
+    super("\u6279\u6CE8\u5DF2\u53D1\u751F\u51B2\u7A81\uFF0C\u8BF7\u6838\u5BF9\u540E\u91CD\u8BD5\uFF1A" + id);
+  }
+};
+function anchorPatches(before, after) {
+  const patches = new Map(before.map(({ id, anchor, orphaned }, i3) => [
+    id,
+    { anchor, orphaned, next: after[i3].anchor, flag: after[i3].orphaned }
+  ]));
+  return (item) => {
+    const patch = patches.get(item.id);
+    if (!patch || patch.orphaned !== item.orphaned || !documentsEqual(patch.anchor, item.anchor)) return item;
+    return { ...item, anchor: patch.next, orphaned: patch.flag };
+  };
+}
 function mergeAnnotationDocuments(base, intended, disk) {
   const merged = cloneDocument(disk);
   for (const field of ARRAY_FIELDS) {
@@ -10583,29 +10599,47 @@ function mergeAnnotationDocuments(base, intended, disk) {
   }
   return merged;
 }
+function mergeEdit(before, edited, current) {
+  if (before.id !== edited.id || !current.some((item) => item.id === before.id)) throw new AnnotationConflict(before.id);
+  const merged = mergeIdArray([before], [edited], current.filter((item) => item.id === before.id));
+  return current.map((item) => item.id === before.id ? merged[0] : item);
+}
 function mergeIdArray(base, intended, disk) {
   const baseById = new Map(base.map((item) => [item.id, item]));
   const intendedById = new Map(intended.map((item) => [item.id, item]));
   const diskById = new Map(disk.map((item) => [item.id, item]));
-  const localRemoved = /* @__PURE__ */ new Set();
-  const localChanged = /* @__PURE__ */ new Map();
-  for (const [id] of baseById) {
-    if (!intendedById.has(id)) {
-      localRemoved.add(id);
-    }
-  }
-  for (const [id, item] of intendedById) {
-    const baseItem = baseById.get(id);
-    if (!baseItem || !documentsEqual(item, baseItem)) {
-      localChanged.set(id, item);
-    }
+  if (baseById.size !== base.length || intendedById.size !== intended.length || diskById.size !== disk.length) {
+    throw new AnnotationConflict("\u91CD\u590D ID");
   }
   const result = new Map(diskById);
-  for (const id of localRemoved) {
+  for (const [id, original] of baseById) {
+    if (intendedById.has(id)) continue;
+    if (diskById.has(id) && !documentsEqual(original, diskById.get(id))) throw new AnnotationConflict(id);
     result.delete(id);
   }
-  for (const [id, item] of localChanged) {
-    result.set(id, item);
+  for (const [id, item] of intendedById) {
+    const original = baseById.get(id);
+    const remote = diskById.get(id);
+    if (documentsEqual(item, original) || documentsEqual(item, remote)) continue;
+    if (documentsEqual(original, remote)) {
+      result.set(id, item);
+      continue;
+    }
+    if (!original || !remote) throw new AnnotationConflict(id);
+    const merged = { ...remote };
+    for (const key of /* @__PURE__ */ new Set([...Object.keys(original), ...Object.keys(item)])) {
+      if (documentsEqual(item[key], original[key])) continue;
+      if (!documentsEqual(remote[key], original[key]) && !documentsEqual(remote[key], item[key])) {
+        if (key === "updatedAt") {
+          Object.assign(merged, { updatedAt: latestTimestamp(String(item[key]), String(remote[key])) });
+          continue;
+        }
+        throw new AnnotationConflict(id);
+      }
+      if (key in item) merged[key] = item[key];
+      else delete merged[key];
+    }
+    result.set(id, merged);
   }
   const orderedIds = [];
   for (const item of intended) {
@@ -10675,6 +10709,7 @@ var AnnotationStore = class {
     this.indexWriteTail = Promise.resolve();
     this.index = EMPTY_INDEX;
     this.changeVersion = 0;
+    this.revisions = /* @__PURE__ */ new WeakMap();
     this.annotationChangeListener = null;
   }
   get version() {
@@ -10794,6 +10829,8 @@ var AnnotationStore = class {
     }
     const document2 = await this.readDocumentFromDisk(file);
     if (file.path !== filePath || this.documentWrites.has(this.toSidecarPath(filePath))) return this.getDocument(file);
+    const committed = this.documents.get(cacheKey);
+    if (committed) return committed;
     this.documents.set(cacheKey, document2);
     return document2;
   }
@@ -10828,42 +10865,53 @@ var AnnotationStore = class {
         return content;
       });
       this.documents.delete(this.toCacheKey(file.path));
-      this.changeVersion++;
       if (await adapter.read(path) !== content) throw new Error("\u5199\u5165\u540E\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5");
+      this.changeVersion++;
       this.documents.set(this.toCacheKey(file.path), this.normalizeDocument(next, file.path));
     });
   }
-  async saveDocument(document2) {
-    await this.enqueueDocument(document2.filePath, async () => {
-      const file = this.app.vault.getAbstractFileByPath(this.normalizeVaultPath(document2.filePath));
-      if (!(file instanceof import_obsidian12.TFile) || file.path !== document2.filePath) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\u6216\u5220\u9664\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
-      const cached = this.documents.get(this.toCacheKey(file.path));
-      const base = cached ? cloneDocument2(cached) : await this.readDocumentFromDisk(file);
-      const intended = this.normalizeDocument(cloneDocument2(document2), file.path);
-      const disk = await this.readDocumentFromDisk(file);
-      if (file.path !== document2.filePath) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00");
-      await this.persistDocument(mergeAnnotationDocuments(base, intended, disk));
+  async relocateMarkdown(file) {
+    const path = file.path;
+    const revision = file.stat?.mtime;
+    const generation = (this.revisions.get(file) ?? 0) + 1;
+    this.revisions.set(file, generation);
+    const valid = () => this.revisions.get(file) === generation && file.stat?.mtime === revision && file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+    const snapshot = await this.getDocument(file);
+    if (!valid()) return false;
+    const source = await this.app.vault.cachedRead(file);
+    if (!valid()) return false;
+    const fileHash = await this.hashString(source);
+    if (!valid()) return false;
+    const moved = relocateDocumentAnchors(source, snapshot);
+    const highlight = anchorPatches(snapshot.highlights, moved.highlights);
+    const comment = anchorPatches(snapshot.comments, moved.comments);
+    return this.enqueueDocument(path, async () => {
+      const result = await this.commitChanges(file, (disk) => ({
+        ...disk,
+        fileHash,
+        lastModified: (/* @__PURE__ */ new Date()).toISOString(),
+        highlights: disk.highlights.map(highlight),
+        comments: disk.comments.map(comment)
+      }), valid);
+      return !!result;
     });
   }
   async mutateDocument(file, updater) {
     const path = file.path;
     return this.enqueueDocument(path, async () => {
-      if (file.path !== path) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
-      const cached = this.documents.get(this.toCacheKey(file.path));
-      const base = cached ? cloneDocument2(cached) : await this.readDocumentFromDisk(file);
-      const intended = this.normalizeDocument(updater(cloneDocument2(base)), file.path);
-      const disk = await this.readDocumentFromDisk(file);
-      const nextDocument = mergeAnnotationDocuments(base, intended, disk);
-      if (file.path !== path) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
-      await this.persistDocument(nextDocument);
-      if (this.annotationChangeListener && readingAnnotationsChanged(disk, nextDocument)) {
-        try {
-          this.annotationChangeListener(file);
-        } catch (error) {
-          console.error("yh-inklight: failed to schedule reading note sync", error);
-        }
+      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+      if (!valid()) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
+      const base = this.documents.get(this.toCacheKey(path)) ?? await this.readDocumentFromDisk(file);
+      let intended;
+      try {
+        intended = this.normalizeDocument(updater(cloneDocument2(base)), path);
+      } catch (error) {
+        if (error instanceof AnnotationConflict) new import_obsidian12.Notice(error.message);
+        throw error;
       }
-      return this.getCachedDocument(file.path) ?? nextDocument;
+      const result = await this.commitChanges(file, (disk) => mergeAnnotationDocuments(base, intended, disk), valid);
+      if (!result) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
+      return result;
     });
   }
   async findAnnotationTarget(filePath, annotationId) {
@@ -10887,35 +10935,78 @@ var AnnotationStore = class {
     }
     return results;
   }
-  async persistDocument(document2) {
-    const filePath = this.normalizeVaultPath(document2.filePath);
-    const sidecarPath = this.toSidecarPath(filePath);
-    const normalized = this.normalizeDocument(document2, filePath);
+  async commitChanges(file, derive, valid) {
+    const path = file.path;
+    const key = this.toCacheKey(path);
+    const adapter = this.app.vault.adapter;
+    const sidecar = this.toSidecarPath(path);
+    const changed = new Error("\u5199\u5165\u671F\u95F4\u6279\u6CE8\u5DF2\u53D8\u5316");
     try {
       await this.ensureStoreDir();
-      if (await this.app.vault.adapter.exists(sidecarPath)) {
-        await this.backupExistingJson(sidecarPath, filePath);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!valid()) return null;
+        const { raw, disk } = await this.readSnapshot(file);
+        if (!valid()) return null;
+        const next = this.normalizeDocument(derive(disk), path);
+        const content = JSON.stringify(next, null, 2);
+        if (raw === null) {
+          if (await adapter.exists(sidecar)) continue;
+          if (!valid()) return null;
+          await adapter.write(sidecar, content);
+        } else {
+          const backup = this.toBackupPath(sidecar);
+          await adapter.write(backup, raw);
+          if (await adapter.read(backup) !== raw) throw new Error("\u5907\u4EFD\u6821\u9A8C\u5931\u8D25");
+          try {
+            await adapter.process(sidecar, (latest) => {
+              if (!valid() || latest !== raw) throw changed;
+              return content;
+            });
+          } catch (error) {
+            if (error === changed) continue;
+            throw error;
+          }
+        }
+        this.verifyPersistedDocument(next, await this.readExistingJson(sidecar), sidecar);
+        this.documents.set(key, next);
+        this.changeVersion++;
+        await this.indexCommittedDocument(next, sidecar);
+        if (this.annotationChangeListener && readingAnnotationsChanged(disk, next)) {
+          try {
+            this.annotationChangeListener(file);
+          } catch (error) {
+            console.error("yh-inklight: failed to schedule reading note sync", error);
+          }
+        }
+        return next;
       }
-      await this.app.vault.adapter.write(sidecarPath, JSON.stringify(normalized, null, 2));
-      const persisted = await this.readExistingJson(sidecarPath);
-      this.verifyPersistedDocument(normalized, persisted, sidecarPath);
+      if (!valid()) return null;
+      throw changed;
+    } catch (error) {
+      this.documents.delete(key);
+      if (error instanceof AnnotationStoreReadError) throw error;
+      if (error instanceof AnnotationConflict || error === changed) {
+        new import_obsidian12.Notice("\u6279\u6CE8\u5B58\u5728\u5E76\u53D1\u66F4\u6539\uFF0C\u5DF2\u505C\u6B62\u5199\u5165\u3002\u8BF7\u4FDD\u7559\u672C\u5730\u5185\u5BB9\uFF0C\u91CD\u65B0\u6253\u5F00\u5E76\u6838\u5BF9\u540E\u91CD\u8BD5\u3002");
+        throw error;
+      }
+      new import_obsidian12.Notice(`\u65E0\u6CD5\u786E\u8BA4\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\uFF1A${sidecar}`);
+      throw new AnnotationStoreWriteError(sidecar, error);
+    }
+  }
+  async indexCommittedDocument(document2, sidecar) {
+    try {
       await this.enqueueIndexWrite(async () => {
         const nextIndex = {
           ...this.index,
-          files: {
-            ...this.index.files,
-            [normalized.filePath]: this.toIndexEntry(normalized, sidecarPath)
-          }
+          files: { ...this.index.files, [document2.filePath]: this.toIndexEntry(document2, sidecar) }
         };
         await this.writeIndex(nextIndex);
         this.index = nextIndex;
       });
     } catch (error) {
-      new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u672A\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\uFF1A${sidecarPath}`);
-      throw new AnnotationStoreWriteError(sidecarPath, error);
+      console.error("yh-inklight: index update failed after sidecar commit", error);
+      new import_obsidian12.Notice("\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u7D22\u5F15\u66F4\u65B0\u5931\u8D25\u3002\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001\u548C\u5199\u5165\u6743\u9650\u3002");
     }
-    this.documents.set(this.toCacheKey(normalized.filePath), normalized);
-    this.changeVersion += 1;
   }
   async addHighlight(file, highlight) {
     return this.mutateDocument(file, (document2) => ({
@@ -10945,17 +11036,17 @@ var AnnotationStore = class {
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
     }));
   }
-  async updatePdfComment(file, comment) {
+  async updatePdfComment(file, comment, before) {
     return this.mutateDocument(file, (document2) => ({
       ...document2,
-      pdfComments: document2.pdfComments.map((item) => item.id === comment.id ? comment : item),
+      pdfComments: before ? mergeEdit(before, comment, document2.pdfComments) : document2.pdfComments.map((item) => item.id === comment.id ? comment : item),
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
     }));
   }
-  async updateComment(file, comment) {
+  async updateComment(file, comment, before) {
     return this.mutateDocument(file, (document2) => ({
       ...document2,
-      comments: document2.comments.map((item) => item.id === comment.id ? comment : item),
+      comments: before ? mergeEdit(before, comment, document2.comments) : document2.comments.map((item) => item.id === comment.id ? comment : item),
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
     }));
   }
@@ -11128,10 +11219,10 @@ var AnnotationStore = class {
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
     }));
   }
-  async updateEpubComment(file, comment) {
+  async updateEpubComment(file, comment, before) {
     return this.mutateDocument(file, (document2) => ({
       ...document2,
-      epubComments: document2.epubComments.map((item) => item.id === comment.id ? comment : item),
+      epubComments: before ? mergeEdit(before, comment, document2.epubComments) : document2.epubComments.map((item) => item.id === comment.id ? comment : item),
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
     }));
   }
@@ -11390,17 +11481,25 @@ ${body}`;
     }
   }
   async readDocumentFromDisk(file) {
+    return (await this.readSnapshot(file)).disk;
+  }
+  async readSnapshot(file) {
     const source = file.path;
     const sidecarPath = this.toSidecarPath(source);
-    if (!await this.app.vault.adapter.exists(sidecarPath)) {
-      return this.createEmptyDocument(file);
+    const adapter = this.app.vault.adapter;
+    if (!await adapter.exists(sidecarPath)) {
+      return { raw: null, disk: await this.createEmptyDocument(file) };
     }
-    const document2 = await this.readJson(sidecarPath, null);
-    if (!document2 || typeof document2 !== "object") {
-      throw new AnnotationStoreReadError(sidecarPath, new Error("Invalid sidecar document"));
+    try {
+      const raw = await adapter.read(sidecarPath);
+      const document2 = JSON.parse(raw);
+      this.assertOwner(document2, source);
+      return { raw, disk: this.normalizeDocument(document2, source) };
+    } catch (error) {
+      if (error instanceof AnnotationStoreReadError) throw error;
+      new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u65E0\u6CD5\u8BFB\u53D6 ${sidecarPath}\uFF0C\u5DF2\u505C\u6B62\u5199\u5165\u4EE5\u4FDD\u62A4\u6279\u6CE8\u6570\u636E\u3002`);
+      throw new AnnotationStoreReadError(sidecarPath, error);
     }
-    this.assertOwner(document2, source);
-    return this.normalizeDocument(document2, source);
   }
   toBackupPath(path) {
     return (0, import_obsidian12.normalizePath)(`${path}.bak`);
@@ -12617,7 +12716,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         ...tagFields,
         title: tag ? legacyTitleForTag(tag.id) ?? card.note.title : card.note.title,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      });
+      }, card.note);
       return;
     }
     if (card.note && card.mode === "md") {
@@ -12627,7 +12726,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         ...tagFields,
         title: tag ? legacyTitleForTag(tag.id) ?? card.note.title : card.note.title,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      });
+      }, card.note);
       return;
     }
     if (card.note && card.mode === "epub") {
@@ -12637,7 +12736,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         ...tagFields,
         noteType: tag ? legacyNoteTypeForTag(tag.id) ?? card.note.noteType : card.note.noteType,
         updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      });
+      }, card.note);
       return;
     }
     if (card.highlight && card.mode === "pdf") {
@@ -17351,15 +17450,11 @@ ${lines.slice(0, 8).join("\n")}`);
         if (!(file instanceof import_obsidian25.TFile) || file.extension !== "md") {
           return;
         }
-        const document2 = await this.store.getDocument(file);
-        const source = await this.app.vault.cachedRead(file);
-        const relocated = relocateDocumentAnchors(source, document2);
-        await this.store.saveDocument({
-          ...relocated,
-          fileHash: await this.store.hashFile(file),
-          lastModified: (/* @__PURE__ */ new Date()).toISOString()
-        });
-        await this.refreshAnnotations();
+        try {
+          if (await this.store.relocateMarkdown(file)) await this.refreshAnnotations();
+        } catch (error) {
+          console.error("yh-inklight: Markdown relocation failed", error);
+        }
       })
     );
     this.registerEvent(

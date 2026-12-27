@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
- * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
+ * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位及按修订重定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
  * [POS]: 插件装配根，协调模块但不修改用户 Markdown 原文；撤销通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -9,7 +9,7 @@ import { addIcon, Editor, MarkdownPostProcessorContext, MarkdownView, Modal, Not
 
 import { AnchorRepairView } from "./src/views/anchorRepairView";
 import { AnnotationHealth } from "./src/views/annotationHealth";
-import { createTextAnchor, relocateDocumentAnchors } from "./src/anchor/textAnchor";
+import { createTextAnchor } from "./src/anchor/textAnchor";
 import { createHighlightExtension } from "./src/editor/highlightExtension";
 import { installReadingViewHighlights, refreshReadingViewHighlights } from "./src/editor/readingViewHighlight";
 import { SelectionToolbar } from "./src/editor/selectionToolbar";
@@ -609,15 +609,11 @@ export default class OverlayAnnotationsPlugin extends Plugin {
           return;
         }
 
-        const document = await this.store.getDocument(file);
-        const source = await this.app.vault.cachedRead(file);
-        const relocated = relocateDocumentAnchors(source, document);
-        await this.store.saveDocument({
-          ...relocated,
-          fileHash: await this.store.hashFile(file),
-          lastModified: new Date().toISOString(),
-        });
-        await this.refreshAnnotations();
+        try {
+          if (await this.store.relocateMarkdown(file)) await this.refreshAnnotations();
+        } catch (error) {
+          console.error("yh-inklight: Markdown relocation failed", error);
+        }
       }),
     );
 

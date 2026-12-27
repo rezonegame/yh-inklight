@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { TFile } from "obsidian";
+import { planRepair } from "../src/storage/anchorRepair";
+import { createTextAnchor } from "../src/anchor/textAnchor";
 
 import { AnnotationStore, AnnotationStoreReadError } from "../src/storage/annotationStore";
 import { EpubHighlightAnnotation, FileAnnotationDocument } from "../src/storage/types";
@@ -25,6 +27,11 @@ class FakeFile extends TFile {
 class FakeAdapter {
   readonly files = new Map<string, string>();
   failBackup = false;
+  beforeProcess?: (path: string) => void;
+  async process(path: string, update: (raw: string) => string) {
+    this.beforeProcess?.(path);
+    this.files.set(path, update(this.files.get(path)!));
+  }
 
   async exists(path: string): Promise<boolean> {
     return this.files.has(path);
@@ -62,6 +69,7 @@ class FakeAdapter {
 
 class FakeVault {
   readonly adapter = new FakeAdapter();
+  async read() { return "book manual"; }
   readonly source = new FakeFile("books/example.epub");
   readBinaryCalls = 0;
 
@@ -320,14 +328,138 @@ test("migration never overwrites an occupied destination", async () => {
 
 test("rapid moves serialize with additions and reject stale saves", async () => {
   const { store, file, adapter, sidecar } = await seeded("a.epub");
-  const stale = await store.getDocument(file);
+  const stale = new FakeFile(file.path);
   file.path = "b.epub";
   const first = store.migrateFilePath("a.epub", file);
   file.path = "other/c.epub";
   await Promise.all([first, store.migrateFilePath("b.epub", file),
     store.addEpubHighlight(file, highlight("during", "追加"))]);
-  await assert.rejects(store.saveDocument(stale));
+  await assert.rejects(store.addEpubHighlight(stale, highlight("stale", "旧路径")));
   assert.equal(adapter.files.has(sidecar), false);
   assert.equal(adapter.files.has(store.toSidecarPath("b.epub")), false);
   assert.deepEqual((await store.getFreshDocument(file)).epubHighlights.map(h => h.id).sort(), ["during", "original"]);
+});
+
+async function pausedSave(store: AnnotationStore, vault: FakeVault, source: string) {
+  let release!: () => void;
+  let started!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  vault.cachedRead = async () => { started(); await pause; return source; };
+  const task = store.relocateMarkdown(vault.source);
+  await ready;
+  vault.cachedRead = async () => "book";
+  return () => { release(); return task; };
+}
+
+const mark = { id: "h", color: "yellow" as const, createdAt: "2026-01-01", anchor: createTextAnchor("book", 0, 4) };
+
+for (const undo of [false, true]) {
+  test("delayed Markdown save preserves " + (undo ? "undo" : "addition"), async () => {
+    for (let i = 0; i < 100; i++) {
+      const { vault, store, file } = await seeded("a.md");
+      if (undo) await store.addHighlight(file, mark);
+      const resume = await pausedSave(store, vault, "new book");
+      if (undo) await store.removeAnnotation(file, "h");
+      else await store.addHighlight(file, mark);
+      assert.equal(await resume(), true);
+      assert.deepEqual((await store.getFreshDocument(file)).highlights.map(h => h.id), undo ? [] : ["h"]);
+      const cold = new AnnotationStore(createApp(vault) as never);
+      await cold.initialize();
+      assert.equal(!!await cold.findAnnotationTarget(file.path, "h"), !undo);
+    }
+  });
+}
+
+test("late relocation respects comments, reverse completion, manual repair and rename x100", async () => {
+  for (let i = 0; i < 100; i++) {
+    const { vault, store, file, adapter, sidecar } = await seeded("a.md");
+    Object.assign(file, { stat: { mtime: 1 } });
+    await store.addComment(file, { ...mark, content: "first", replies: [], author: "test", resolved: false,
+      collapsed: false, updatedAt: mark.createdAt, position: { offsetX: 1, offsetY: 1 } });
+    const stale = await pausedSave(store, vault, "old book");
+    const current = await pausedSave(store, vault, "latest book");
+    await store.updateCommentContent(file, "h", "edited");
+    await store.mutateDocument(file, doc => ({ ...doc, comments: doc.comments.map(c => ({ ...c, tagId: "tag" })) }));
+    assert.equal(await current(), true);
+    assert.equal(await stale(), false);
+    const doc = await store.getFreshDocument(file);
+    assert.equal(doc.comments[0].anchor.startOffset, 7);
+    assert.equal(doc.comments[0].tagId, "tag");
+    assert.equal(doc.comments[0].content, "edited");
+    vault.cachedRead = async () => "latest book";
+    assert.equal(doc.fileHash, await store.hashFile(file));
+    const orphan = await store.mutateDocument(file, d => ({ ...d, comments: d.comments.map(c => ({ ...c, orphaned: true })) }));
+    const delayed = await pausedSave(store, vault, "book manual");
+    const before = orphan.comments[0];
+    const anchor = createTextAnchor("book manual", 5, 11);
+    await store.repairAnchors(file, planRepair(orphan, "h", anchor), "book manual", () => true);
+    await delayed();
+    await store.updateComment(file, { ...before, content: "late edit" }, before);
+    assert.equal((await store.getFreshDocument(file)).comments[0].content, "late edit");
+    assert.deepEqual((await store.getFreshDocument(file)).comments[0].anchor, anchor);
+    const renamed = await pausedSave(store, vault, "late");
+    file.path = "b.md";
+    await store.migrateFilePath("a.md", file);
+    assert.equal(await renamed(), false);
+    assert.equal(adapter.files.has(sidecar), false);
+    assert.deepEqual((await store.getFreshDocument(file)).comments[0].anchor, anchor);
+  }
+});
+
+test("external interleaving retries, refuses conflicts, then recovers x100", async () => {
+  for (let i = 0; i < 100; i++) {
+    const { store, vault, file, adapter, sidecar } = await seeded("a.md");
+    await store.addHighlight(file, mark);
+    const other = new AnnotationStore(createApp(vault) as never);
+    await other.initialize();
+    await other.getDocument(file);
+    let calls = 0;
+    adapter.beforeProcess = path => {
+      if (++calls !== 1) return;
+      const remote = JSON.parse(adapter.files.get(path)!);
+      remote.highlights[0].color = "green";
+      adapter.files.set(path, JSON.stringify(remote));
+    };
+    await store.addHighlight(file, { ...mark, id: "second" });
+    assert.equal(calls, 2);
+    assert.equal((await store.getDocument(file)).highlights[0].color, "green");
+    await assert.rejects(other.mutateDocument(file, d => ({ ...d, highlights: [{ ...mark, color: "pink" }] })), /冲突/);
+    await assert.rejects(store.addHighlight(file, { ...mark, color: "blue" }), /冲突/);
+    calls = 0;
+    adapter.beforeProcess = path => { calls++; adapter.files.set(path, adapter.files.get(path)! + " "); };
+    await assert.rejects(store.removeAnnotation(file, "h"), /变化/);
+    assert.equal(calls, 3);
+    adapter.beforeProcess = undefined;
+    await store.removeAnnotation(file, "h");
+    assert.deepEqual(JSON.parse(adapter.files.get(sidecar)!).highlights.map((h: typeof mark) => h.id), ["second"]);
+  }
+});
+
+test("verified primary write survives index failure and readback failure never reports success", async () => {
+  const { store, file, adapter, sidecar } = await seeded("example.epub");
+  let notified = 0;
+  store.setAnnotationChangeListener(() => notified++);
+  const write = adapter.write.bind(adapter);
+  adapter.write = async (path, value) => {
+    if (path.endsWith("/index.json")) throw new Error("index unavailable");
+    return write(path, value);
+  };
+  const version = store.version;
+  await store.addEpubHighlight(file, highlight("new", "committed"));
+  assert.equal(store.version, version + 1);
+  assert.equal(notified, 1);
+  assert.equal((await store.getDocument(file)).epubHighlights.length, 2);
+  adapter.write = write;
+  const read = adapter.read.bind(adapter);
+  adapter.beforeProcess = () => {
+    adapter.read = async path => path === sidecar ? "{broken" : read(path);
+  };
+  await assert.rejects(store.removeAnnotation(file, "new"));
+  assert.equal(store.version, version + 1);
+  assert.equal(notified, 1);
+  adapter.read = read;
+  adapter.beforeProcess = undefined;
+  await store.addEpubHighlight(file, highlight("next", "retry"));
+  assert.deepEqual((await store.getFreshDocument(file)).epubHighlights.map(h => h.id), ["original", "next"]);
 });
