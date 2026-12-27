@@ -2676,6 +2676,7 @@ a.yh-epub-goto-link:hover {
   .bookshelf-filters .bookshelf-select:last-child { grid-column: 1 / -1; }
 }
 .modal.yh-book-preview { width: min(420px, 94vw); max-height: 80dvh; overflow-wrap: anywhere; }
+.modal.yh-book-preview.yh-footnote-positioned { position: fixed; }
 .modal.yh-image-preview { width: min(1080px, 96vw); max-height: 94dvh; }
 .yh-preview-tools { justify-content: center; margin-bottom: 8px; }
 .yh-preview-frame { height: 66dvh; overflow: auto; overscroll-behavior: contain; }

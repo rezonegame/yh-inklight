@@ -1,6 +1,6 @@
 {
 	"name": "yh-inklight",
-	"version": "0.24.13",
+	"version": "0.24.14",
 	"private": true,
 	"description": "Non-invasive Obsidian annotations for Markdown, PDF, and EPUB with a unified sidebar, semantic tags, deep links, and sidecar storage.",
 	"main": "main.js",
@@ -9,17 +9,20 @@
 		"dev": "node esbuild.config.mjs",
 		"test": "node scripts/test.mjs",
 		"typecheck": "tsc --noEmit",
-		"verify": "npm test && npm run typecheck && node scripts/verify-release.mjs"
+		"lint": "eslint main.ts src manifest.json package.json",
+		"verify": "npm test && npm run typecheck && npm run lint && node scripts/verify-release.mjs"
 	},
 	"devDependencies": {
 		"@codemirror/state": "6.5.0",
 		"@codemirror/view": "6.38.6",
 		"@types/node": "^20.14.10",
-		"builtin-modules": "^4.0.0",
 		"esbuild": "^0.25.0",
+		"eslint": "9.39.4",
+		"eslint-plugin-obsidianmd": "0.6.0",
 		"obsidian": "^1.7.2",
 		"tslib": "^2.8.1",
-		"typescript": "^5.6.3"
+		"typescript": "^5.6.3",
+		"typescript-eslint": "8.77.0"
 	},
 	"dependencies": {
 		"foliate-js": "^1.0.1"

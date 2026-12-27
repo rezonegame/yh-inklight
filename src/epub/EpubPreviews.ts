@@ -108,7 +108,7 @@ export class EpubPreviews {
 					const frame = doc.defaultView.frameElement?.getBoundingClientRect();
 					const box = modal.modalEl;
 					if (frame) {
-						box.style.position = "fixed";
+						box.addClass("yh-footnote-positioned");
 						box.style.left = Math.max(8, Math.min(frame.left + e.clientX, box.ownerDocument.body.clientWidth - box.offsetWidth - 8)) + "px";
 						box.style.top = Math.max(8, Math.min(frame.top + e.clientY + 12, box.ownerDocument.documentElement.clientHeight - box.offsetHeight - 8)) + "px";
 					}

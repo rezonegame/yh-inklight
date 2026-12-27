@@ -4,7 +4,7 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.13**: Safer annotation storage when renaming or moving a source file.
+**0.24.14**: EPUB footnote previews use a dedicated positioning class.
 
 Use the highlighter and books icons in the left ribbon to open annotations and the reading library.
 
@@ -56,11 +56,15 @@ npm run verify
 npm run build
 ```
 
-`npm run verify` runs the existing tests, TypeScript checks, and release metadata checks. Test built assets in a separate Obsidian vault.
+`npm run verify` runs the existing tests, TypeScript checks, Obsidian ESLint rules, and release metadata checks. Test built assets in a separate Obsidian vault.
 
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.14
+
+- Move desktop footnote positioning into CSS. Add Obsidian ESLint checks to local and CI verification. No annotation storage changes.
 
 ### 0.24.13
 
