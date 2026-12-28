@@ -25,6 +25,6 @@
 		"typescript-eslint": "8.77.0"
 	},
 	"dependencies": {
-		"foliate-js": "^1.0.1"
+		"foliate-js": "1.0.1"
 	}
 }
