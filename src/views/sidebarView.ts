@@ -230,7 +230,7 @@ export class AnnotationSidebarView extends ItemView {
     const cards = this.filterCards(rawCards);
     const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
     const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
-    const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件` : "当前文件";
+    const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件${this.plugin.store.skippedSources ? ` · 跳过 ${this.plugin.store.skippedSources}` : ""}` : "当前文件";
     container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · ${this.chapter ? "章节内 " : "筛选 "}${cards.length}` });
 
     const list = container.createDiv({ cls: "yh-ov-list" });
@@ -273,7 +273,7 @@ export class AnnotationSidebarView extends ItemView {
     if (countEl) {
       const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
       const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
-      const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件` : "当前文件";
+      const scopeLabel = this.annotationScope === "all" ? `${documents.length} 个文件${this.plugin.store.skippedSources ? ` · 跳过 ${this.plugin.store.skippedSources}` : ""}` : "当前文件";
       countEl.textContent = `${scopeLabel} · ${highlightCount} 高亮 · ${noteCount} 笔记 · ${this.chapter ? "章节内 " : "筛选 "}${cards.length}`;
     }
   }

@@ -10,6 +10,7 @@ editor/selectionToolbar.ts: 选中文本后的工具栏，桌面显示在选区�
 pdf/pdfSelection.ts: 原生 PDF 文字层与页面归属检查、值锚点和一次提交的来源校验。
 pdf/pdfAnnotationLayer.ts: 选区意图生命周期、当前原生 PDF viewer 的局部观察、可见页矩形投影、坐标复用、自身变更隔离及过期渲染取消。
 storage/types.ts: sidecar JSON、设置、锚点、高亮、笔记、标签字段、代码选区标记、索引的类型真相源。
+storage/sidecarValidation.ts: 旧数据兼容、磁盘记录结构校验与坏文件隔离。
 storage/annotationDeletion.ts: 依明确父子关系核对删除范围，拒绝重号、误连删与过期记录。
 storage/annotationStore.ts: .obsidian-annotations 持久化后端，按修订提交锚点补丁、按来源核验一次删除，按来源校验文件 JSON 与全局 index；资料库只读取已有 sidecar，避免新书哈希。
 storage/exportDestination.ts: 校验独立的批注导出文件夹设置，保留默认位置与 Vault 根目录选项。

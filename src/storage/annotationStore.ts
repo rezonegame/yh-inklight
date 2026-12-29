@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
- * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、修订校验、冲突重试、关联删除与写后核对、改名保护、索引、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
+ * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、修订校验、冲突重试、关联删除与写后核对、改名保护、结构校验、增量索引恢复、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
  * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据，PDF 新增写入前复查选区来源
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -14,6 +14,7 @@ import { AnchorChange, applyRepair } from "./anchorRepair";
 import { relocateDocumentAnchors } from "../anchor/textAnchor";
 import { anchorPatches, AnnotationConflict, mergeAnnotationDocuments, mergeEdit } from "./documentMerge";
 import { applyDeletion, DeletionIntent, singleDeletion } from "./annotationDeletion";
+import { validateSidecar } from "./sidecarValidation";
 import { normalizeExportFolder } from "./exportDestination";
 import {
   AnnotationIndex,
@@ -94,6 +95,9 @@ export class AnnotationStore {
   private readonly documentWrites = new Map<string, Promise<unknown>>();
   private indexWriteTail: Promise<unknown> = Promise.resolve();
   private index: AnnotationIndex = EMPTY_INDEX;
+  private indexLocked = false;
+  private readonly invalidPaths = new Set<string>();
+  skippedSources = 0;
   private changeVersion = 0;
   private readonly revisions = new WeakMap<TFile, number>();
   private annotationChangeListener: ((file: TFile) => void) | null = null;
@@ -132,28 +136,13 @@ export class AnnotationStore {
 
   async initialize(): Promise<void> {
     await this.ensureStoreDir();
-    if (!(await this.app.vault.adapter.exists(INDEX_PATH))) {
-      this.index = EMPTY_INDEX;
-      return;
-    }
-
+    this.indexLocked = false;
     try {
-      const candidate = await this.readJson<unknown>(INDEX_PATH, EMPTY_INDEX);
-      if (!isAnnotationIndex(candidate)) {
-        throw new Error("Invalid annotation index shape");
-      }
-      this.index = candidate;
+      await this.enqueueIndexWrite(() => this.reconcileIndex());
     } catch (error) {
-      try {
-        await this.backupRawFile(INDEX_PATH, INDEX_BACKUP_PATH);
-        this.index = await this.rebuildIndex();
-        await this.writeIndex(this.index);
-        new Notice("墨光批注索引已损坏，已备份并从 sidecar 重建。\n请检查 .obsidian-annotations/index.json.bak。", 8000);
-      } catch (rebuildError) {
-        this.index = EMPTY_INDEX;
-        new Notice("墨光批注索引损坏，备份或重建失败；已停止索引写入以保护 sidecar。", 10000);
-        console.error("yh-inklight: failed to rebuild annotation index", error, rebuildError);
-      }
+      this.indexLocked = true;
+      new Notice("索引无法恢复，已暂停索引写入。请保留批注和备份，检查权限后重启。", 10000);
+      console.error("yh-inklight: index recovery stopped", error);
     }
   }
 
@@ -170,10 +159,11 @@ export class AnnotationStore {
 
   // Diagnostics deliberately bypass getDocument, which may hash an unopened book.
   async *inspectAnnotations(signal: AbortSignal, loaded: ReadonlySet<string>) {
-    if (signal.aborted || !await this.app.vault.adapter.exists(INDEX_PATH)) return;
-    const index = await this.readExistingJson<unknown>(INDEX_PATH);
+    if (signal.aborted) return;
+    const index = await this.app.vault.adapter.exists(INDEX_PATH) ? await this.readExistingJson<unknown>(INDEX_PATH) : this.index;
     if (!isAnnotationIndex(index)) throw new Error("索引格式异常");
     const paths = Object.keys(index.files);
+    for (const path of this.invalidPaths) paths.push(path);
     for (let i = 0; i < paths.length; i++) {
       if (signal.aborted) return;
       const path = paths[i];
@@ -183,6 +173,7 @@ export class AnnotationStore {
       try {
         const raw = await this.readExistingJson<FileAnnotationDocument>(this.toSidecarPath(path));
         if (raw.filePath !== path) throw new Error("来源不匹配");
+        validateSidecar(raw);
         const doc = this.normalizeDocument(raw, path);
         const marks = [...doc.highlights, ...doc.comments, ...doc.pdfHighlights, ...doc.pdfComments,
           ...doc.epubHighlights, ...doc.epubComments];
@@ -214,15 +205,18 @@ export class AnnotationStore {
     const documents: FileAnnotationDocument[] = [];
     const filePaths = Object.keys(this.index.files).sort((left, right) => left.localeCompare(right));
 
+    let skipped = this.invalidPaths.size;
     for (const filePath of filePaths) {
       const file = this.app.vault.getAbstractFileByPath(filePath);
-      if (!(file instanceof TFile)) {
-        continue;
-      }
-
-      documents.push(await this.getDocument(file));
+      if (!(file instanceof TFile)) { skipped++; continue; }
+      try {
+        const document = await this.getFreshDocument(file);
+        if (!await this.app.vault.adapter.exists(this.toSidecarPath(filePath))) { skipped++; continue; }
+        documents.push(document);
+      } catch { skipped++; }
     }
-
+    this.skippedSources = skipped;
+    if (skipped || this.indexLocked) new Notice(this.indexLocked ? "索引不可用，全库结果可能不完整。" : "全库查询已跳过 " + skipped + " 个异常或缺失的来源。");
     return documents;
   }
 
@@ -263,6 +257,7 @@ export class AnnotationStore {
       check();
       const raw = await adapter.read(path);
       const disk = JSON.parse(raw) as FileAnnotationDocument;
+      validateSidecar(disk);
       const next = applyRepair(disk, change);
       if ((await vault.read(file)).replace(/\r\n?/g, "\n") !== source) throw new Error("原文已变化，请保存后重试");
       check();
@@ -349,7 +344,9 @@ export class AnnotationStore {
       if (!(file instanceof TFile)) {
         continue;
       }
-      const target = this.findTargetInDocument(file.path, await this.getDocument(file), annotationId);
+      let doc: FileAnnotationDocument;
+      try { doc = await this.getFreshDocument(file); } catch { continue; }
+      const target = this.findTargetInDocument(file.path, doc, annotationId);
       if (target) {
         results.push(target);
       }
@@ -376,6 +373,7 @@ export class AnnotationStore {
         const { raw, disk } = await this.readSnapshot(file);
         if (!valid()) return null;
         const next = this.normalizeDocument(derive(disk), path);
+        validateSidecar(next);
         const content = JSON.stringify(next, null, 2);
         if (raw === null) {
           if (await adapter.exists(sidecar)) continue;
@@ -477,14 +475,7 @@ export class AnnotationStore {
 
   private async indexCommittedDocument(document: FileAnnotationDocument, sidecar: string): Promise<void> {
     try {
-      await this.enqueueIndexWrite(async () => {
-        const nextIndex: AnnotationIndex = {
-          ...this.index,
-          files: { ...this.index.files, [document.filePath]: this.toIndexEntry(document, sidecar) },
-        };
-        await this.writeIndex(nextIndex);
-        this.index = nextIndex;
-      });
+      await this.updateIndex(this.toIndexEntry(document, sidecar));
     } catch (error) {
       console.error("yh-inklight: index update failed after sidecar commit", error);
       new Notice("批注已保存，但索引更新失败。请检查同步状态和写入权限。");
@@ -633,6 +624,7 @@ export class AnnotationStore {
       const resumed = prior?.filePath === from &&
         JSON.stringify(this.normalizeDocument(prior, to), null, 2) === raw;
       if (!resumed) this.assertOwner(old, from);
+      validateSidecar(old);
       const previous = this.app.vault.getAbstractFileByPath(from);
       if (previous && previous !== file) throw new Error("原路径仍有其他文件，已停止迁移");
       const next = this.normalizeDocument(old, to);
@@ -653,14 +645,7 @@ export class AnnotationStore {
         await adapter.write(target, content);
       }
       this.verifyPersistedDocument(next, await this.readExistingJson<FileAnnotationDocument>(target), target);
-      await this.enqueueIndexWrite(async () => {
-        const files = { ...this.index.files };
-        delete files[from];
-        files[to] = this.toIndexEntry(next, target);
-        const updated = { ...this.index, files };
-        await this.writeIndex(updated);
-        this.index = updated;
-      });
+      await this.updateIndex(this.toIndexEntry(next, target), from);
       this.documents.delete(this.toCacheKey(from));
       this.documents.set(this.toCacheKey(to), next);
       this.changeVersion++;
@@ -1025,35 +1010,16 @@ export class AnnotationStore {
     }
   }
 
-  private async writeIndex(nextIndex: AnnotationIndex = this.index): Promise<void> {
-    await this.ensureStoreDir();
-    await this.app.vault.adapter.write(INDEX_PATH, JSON.stringify(nextIndex, null, 2));
-  }
 
   private verifyPersistedDocument(expected: FileAnnotationDocument, persisted: FileAnnotationDocument, sidecarPath: string): void {
     this.assertOwner(persisted, expected.filePath);
+    validateSidecar(persisted);
     const normalizedPersisted = this.normalizeDocument(persisted, expected.filePath);
     if (JSON.stringify(normalizedPersisted) !== JSON.stringify(expected)) {
       throw new Error(`Persisted sidecar verification failed: ${sidecarPath}`);
     }
   }
 
-  private async readJson<T>(
-    path: string,
-    fallback: T,
-  ): Promise<T> {
-    const normalizedPath = normalizePath(path);
-    if (!(await this.app.vault.adapter.exists(normalizedPath))) {
-      return fallback;
-    }
-
-    try {
-      return JSON.parse(await this.app.vault.adapter.read(normalizedPath)) as T;
-    } catch (error) {
-      new Notice(`墨光批注无法读取 ${normalizedPath}，已停止写入以保护批注数据。`);
-      throw new AnnotationStoreReadError(normalizedPath, error);
-    }
-  }
 
   private async readDocumentFromDisk(file: TFile): Promise<FileAnnotationDocument> {
     return (await this.readSnapshot(file)).disk;
@@ -1070,6 +1036,7 @@ export class AnnotationStore {
       const raw = await adapter.read(sidecarPath);
       const document = JSON.parse(raw) as FileAnnotationDocument;
       this.assertOwner(document, source);
+      validateSidecar(document);
       return { raw, disk: this.normalizeDocument(document, source) };
     } catch (error) {
       if (error instanceof AnnotationStoreReadError) throw error;
@@ -1100,37 +1067,110 @@ export class AnnotationStore {
     }
   }
 
-  private async backupRawFile(path: string, backupPath: string): Promise<void> {
-    const raw = await this.app.vault.adapter.read(normalizePath(path));
-    await this.app.vault.adapter.write(normalizePath(backupPath), raw);
+  private async indexRaw(): Promise<string | null> {
+    const adapter = this.app.vault.adapter;
+    return await adapter.exists(INDEX_PATH) ? adapter.read(INDEX_PATH) : null;
   }
 
-  private async rebuildIndex(): Promise<AnnotationIndex> {
-    const listing = await this.app.vault.adapter.list(STORE_DIR);
-    const files: Record<string, AnnotationIndexEntry> = {};
+  private parseIndex(raw: string | null): AnnotationIndex | null {
+    if (raw === null) return EMPTY_INDEX;
+    try {
+      const value: unknown = JSON.parse(raw);
+      return isAnnotationIndex(value) && !Array.isArray(value.files) && Object.entries(value.files).every(([path, entry]) =>
+        entry?.filePath === path && entry.sidecarPath === this.toSidecarPath(path) &&
+        [entry.highlightCount, entry.commentCount, entry.epubHighlightCount, entry.epubCommentCount, entry.bookmarkCount]
+          .every(count => Number.isSafeInteger(count) && count >= 0)) ? value : null;
+    } catch { return null; }
+  }
 
-    const sidecarPaths = listing.files
-      .map((path) => normalizePath(path))
-      .filter((path) => path.endsWith(".json") && path !== INDEX_PATH && path !== INDEX_BACKUP_PATH && !path.endsWith(".bak"));
-
-    for (const sidecarPath of sidecarPaths) {
-      try {
-        const document = await this.readJson<FileAnnotationDocument | null>(sidecarPath, null);
-        if (!document || typeof document !== "object" || !document.filePath) {
+  private async reconcileIndex(): Promise<void> {
+    const adapter = this.app.vault.adapter;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const raw = await this.indexRaw();
+      const known = this.parseIndex(raw);
+      const paths = (await adapter.list(STORE_DIR)).files.map(path => normalizePath(path)).filter(path =>
+        path.endsWith(".json") && path !== INDEX_PATH && !/(?:\.bak|\.tmp|\.conflict|\.sync-conflict[^/]*)\.json$/i.test(path));
+      if (!known && raw !== null) {
+        if (!(await adapter.exists(INDEX_BACKUP_PATH))) {
+          await adapter.write(INDEX_BACKUP_PATH, raw);
+          if (await adapter.read(INDEX_BACKUP_PATH) !== raw) throw new Error("索引备份失败");
+        } else if (await adapter.read(INDEX_BACKUP_PATH) !== raw) {
+          const copy = INDEX_BACKUP_PATH + "." + Date.now();
+          await adapter.write(copy, raw);
+          if (await adapter.read(copy) !== raw) throw new Error("索引备份失败");
+        }
+      }
+      const byPath = new Map(Object.values(known?.files ?? {}).map(entry => [entry.sidecarPath, entry]));
+      const files: AnnotationIndex["files"] = Object.create(null) as AnnotationIndex["files"];
+      this.invalidPaths.clear();
+      for (let i = 0; i < paths.length; i++) {
+        if (i && i % 32 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+        const path = paths[i];
+        const existing = byPath.get(path);
+        if (existing) {
+          files[existing.filePath] = existing;
           continue;
         }
-        const normalized = this.normalizeDocument(document, document.filePath);
-        const sourceFile = this.app.vault.getAbstractFileByPath(normalized.filePath);
-        if (sourceFile instanceof TFile) {
-          files[normalized.filePath] = this.toIndexEntry(normalized, sidecarPath);
+        const content = await adapter.read(path);
+        try {
+          const doc = JSON.parse(content) as FileAnnotationDocument;
+          validateSidecar(doc);
+          if (this.toSidecarPath(doc.filePath) !== path) throw new Error("来源不匹配");
+          files[doc.filePath] = this.toIndexEntry(this.normalizeDocument(doc, doc.filePath), path);
+        } catch {
+          this.invalidPaths.add(path);
         }
-      } catch (error) {
-        new Notice(`墨光批注跳过损坏 sidecar：${sidecarPath}`);
-        console.warn("yh-inklight: skipped invalid sidecar while rebuilding index", sidecarPath, error);
+      }
+      const next = { ...(known ?? EMPTY_INDEX), files };
+      if (known && Object.keys(files).length === byPath.size && Object.values(files).every(e => byPath.get(e.sidecarPath) === e)) {
+        this.index = next;
+        return;
+      }
+      if (!Object.keys(files).length && this.invalidPaths.size) throw new Error("没有可核实的批注文件");
+      if (await this.replaceIndex(raw, next)) {
+        if (!known) new Notice("墨光批注索引已备份并重建。");
+        return;
       }
     }
+    throw new Error("索引持续变化");
+  }
 
-    return { version: EMPTY_INDEX.version, files };
+  private async replaceIndex(raw: string | null, next: AnnotationIndex): Promise<boolean> {
+    if (this.indexLocked) throw new Error("索引已暂停写入");
+    const content = JSON.stringify(next, null, 2);
+    const adapter = this.app.vault.adapter;
+    if (raw === null) {
+      if (await adapter.exists(INDEX_PATH)) return false;
+      await adapter.write(INDEX_PATH, content);
+    } else {
+      const stale = new Error("索引已变化");
+      try {
+        await adapter.process(INDEX_PATH, latest => {
+          if (latest !== raw) throw stale;
+          return content;
+        });
+      } catch (error) {
+        if (error === stale) return false;
+        throw error;
+      }
+    }
+    if (await this.indexRaw() !== content) return false;
+    this.index = next;
+    return true;
+  }
+
+  private async updateIndex(entry: AnnotationIndexEntry, remove?: string): Promise<void> {
+    await this.enqueueIndexWrite(async () => {
+      for (let i = 0; i < 3; i++) {
+        const raw = await this.indexRaw();
+        const current = this.parseIndex(raw);
+        if (!current) throw new Error("索引损坏，请重启后核对");
+        const files = { ...(raw === null ? this.index.files : current.files), [entry.filePath]: entry };
+        if (remove && remove !== entry.filePath) delete files[remove];
+        if (await this.replaceIndex(raw, { ...current, files })) return;
+      }
+      throw new Error("索引持续变化");
+    });
   }
 
   private async readExistingJson<T>(path: string): Promise<T> {

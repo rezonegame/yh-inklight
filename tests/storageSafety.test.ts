@@ -30,6 +30,7 @@ class FakeAdapter {
   failBackup = false;
   beforeProcess?: (path: string) => void;
   async process(path: string, update: (raw: string) => string) {
+    if (path.endsWith("/index.json")) return this.write(path, update(this.files.get(path)!));
     this.beforeProcess?.(path);
     this.files.set(path, update(this.files.get(path)!));
   }
@@ -97,6 +98,78 @@ test("library lookup skips hashing books without sidecars", async () => {
   assert.equal(vault.adapter.files.has(store.toSidecarPath(vault.source.path)), false);
 });
 
+test("concurrent index change at compare retries with the new unrelated row", async () => {
+  const { store, file, adapter } = await seeded("First.epub");
+  const process = adapter.process.bind(adapter);
+  let count = 0;
+  adapter.process = async (path, change) => {
+    if (path.endsWith("/index.json") && ++count === 1) {
+      const external = JSON.parse(adapter.files.get(path)!);
+      external.files["B.epub"] = { ...external.files[file.path], filePath: "B.epub", sidecarPath: store.toSidecarPath("B.epub") };
+      adapter.files.set(path, JSON.stringify(external));
+    }
+    await process(path, change);
+  };
+  await store.addHighlight(file, mark);
+  const index = JSON.parse(adapter.files.get(".obsidian-annotations/index.json")!);
+  assert.equal(count, 2);
+  assert.equal(index.files[file.path].highlightCount, 1);
+  assert.ok(index.files["B.epub"]);
+});
+
+test("missing or incomplete index recovers without mutating sidecars; stale writers merge sources", async () => {
+  const { file, vault, adapter, store, sidecar } = await seeded("A.epub");
+  const b = new FakeFile("B.epub");
+  vault.getAbstractFileByPath = path => path === b.path ? b : path === file.path ? file : null;
+  const fresh = async () => {
+    const next = new AnnotationStore(createApp(vault) as never);
+    await next.initialize();
+    return next;
+  };
+  const index = ".obsidian-annotations/index.json";
+  const partial = adapter.files.get(index)!;
+  adapter.files.delete(index);
+  const other = await fresh();
+  assert.equal((await other.getIndexedDocuments()).length, 1);
+  await other.addEpubHighlight(b, highlight("second", "remote"));
+  await store.addEpubHighlight(file, highlight("third", "local"));
+  assert.deepEqual(Object.keys(JSON.parse(adapter.files.get(index)!).files).sort(), ["A.epub","B.epub"]);
+  adapter.files.set(index, partial);
+  const both = await fresh();
+  assert.equal((await both.findAnnotationTargets("second")).length, 1);
+  const original = new Map(adapter.files);
+  for await (const _ of both.inspectAnnotations(new AbortController().signal, new Set())) { /* read-only */ }
+  assert.deepEqual(adapter.files, original);
+  assert.equal((await (await fresh()).getIndexedDocuments()).length, 2);
+  assert.equal(adapter.files.get(sidecar), original.get(sidecar));
+  assert.equal(adapter.files.get(index), original.get(index));
+});
+
+test("malformed collections, anchors, progress or bindings never replace valid backups", async () => {
+  const { file, adapter, store, sidecar } = await seeded("A.epub");
+  const valid = JSON.parse(adapter.files.get(sidecar)!);
+  for (const change of [{ comments: null },{ epubHighlights: {} },{ epubHighlights: [{ id:"bad", anchor:{} }] },
+    { epubHighlights: [...valid.epubHighlights, ...valid.epubHighlights] },{ highlights: [{...mark, id:""}] },
+    { epubProgress: { percent: -1 } },{ readingNoteBinding:{ notePath: "" } }]) {
+    adapter.files.set(sidecar, JSON.stringify({ ...valid, ...change }));
+    const snapshot = new Map(adapter.files);
+    await assert.rejects(store.addHighlight(file, mark));
+    assert.deepEqual(adapter.files, snapshot);
+  }
+});
+
+test("failed rebuild locks the index even when a later annotation succeeds", async () => {
+  const { file, vault, adapter } = await seeded("A.epub");
+  const path = ".obsidian-annotations/index.json";
+  adapter.files.set(path, "not JSON");
+  adapter.failBackup = true;
+  const next = new AnnotationStore(createApp(vault) as never);
+  await next.initialize();
+  adapter.failBackup = false;
+  await next.addHighlight(file, mark);
+  assert.equal(adapter.files.get(path), "not JSON");
+});
+
 test("a changed reply during compare stops without replacing the primary x100", async () => {
   for (let i = 0; i < 100; i++) {
     const { store, file, adapter, sidecar, intent } = await paired();
@@ -133,8 +206,11 @@ test("explicit deletion performs one verified commit, not a second delete, for e
   for (const mode of ["md", "pdf", "epub"] as const) {
     const { file, adapter, store, doc, sidecar, vault } = await paired();
     const [h, n] = mode === "md" ? ["highlights", "comments"] : mode === "pdf" ? ["pdfHighlights", "pdfComments"] : ["epubHighlights", "epubComments"];
+    const anchor = mode === "pdf" ? { pageNumber: 1, rects: [], selectedText: "book" }
+      : mode === "epub" ? highlight("h", "book").anchor : mark.anchor;
     const d = { ...doc, highlights: [], comments: [], extra: { kept: true },
-      [h]: [mark, ...doc[h].filter(row => row.id !== mark.id)], [n]: doc.comments };
+      [h]: [{ ...mark, anchor }, ...doc[h].filter(row => row.id !== mark.id)],
+      [n]: [{ ...doc.comments[0], anchor, note: "memo" }] };
     const raw = JSON.stringify(d);
     adapter.files.set(sidecar, raw);
     const calls = { backup: 0, main: 0, verify: 0, index: 0, sync: 0 };

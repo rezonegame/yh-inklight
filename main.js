@@ -141,9 +141,9 @@ var init_epubcfi = __esm({
       const [parent, start, end] = splitAt(tokens, commas).map(parserIndir);
       return { parent, start, end };
     };
-    partToString = ({ index, id, offset, temporal, spatial, text, side }) => {
+    partToString = ({ index, id, offset: offset2, temporal, spatial, text: text2, side }) => {
       const param = side ? `;s=${side}` : "";
-      return `/${index}` + (id ? `[${escapeCFI(id)}${param}]` : "") + (offset != null && index % 2 ? `:${offset}` : "") + (temporal ? `~${temporal}` : "") + (spatial ? `@${spatial.join(":")}` : "") + (text || !id && side ? "[" + (text?.map(escapeCFI)?.join(",") ?? "") + param + "]" : "");
+      return `/${index}` + (id ? `[${escapeCFI(id)}${param}]` : "") + (offset2 != null && index % 2 ? `:${offset2}` : "") + (temporal ? `~${temporal}` : "") + (spatial ? `@${spatial.join(":")}` : "") + (text2 || !id && side ? "[" + (text2?.map(escapeCFI)?.join(",") ?? "") + param + "]" : "");
     };
     toInnerString = (parsed) => parsed.parent ? [parsed.parent, parsed.start, parsed.end].map(toInnerString).join(",") : parsed.map((parts) => parts.map(partToString).join("")).join("!");
     toString = (parsed) => wrap(toInnerString(parsed));
@@ -214,16 +214,16 @@ var init_epubcfi = __esm({
         if (newNode === "after") return { node, after: true };
         node = newNode;
       }
-      const { offset } = parts[parts.length - 1];
-      if (!Array.isArray(node)) return { node, offset };
+      const { offset: offset2 } = parts[parts.length - 1];
+      if (!Array.isArray(node)) return { node, offset: offset2 };
       let sum = 0;
       for (const n3 of node) {
         const { length } = n3.nodeValue;
-        if (sum + length >= offset) return { node: n3, offset: offset - sum };
+        if (sum + length >= offset2) return { node: n3, offset: offset2 - sum };
         sum += length;
       }
     };
-    nodeToParts = (node, offset, filter3) => {
+    nodeToParts = (node, offset2, filter3) => {
       const { parentNode, id } = node;
       const indexed = indexChildNodes(parentNode, filter3);
       const index = indexed.findIndex((x3) => Array.isArray(x3) ? x3.some((x4) => x4 === node) : x3 === node);
@@ -232,13 +232,13 @@ var init_epubcfi = __esm({
         let sum = 0;
         for (const x3 of chunk) {
           if (x3 === node) {
-            sum += offset;
+            sum += offset2;
             break;
           } else sum += x3.nodeValue.length;
         }
-        offset = sum;
+        offset2 = sum;
       }
-      const part = { id, index, offset };
+      const part = { id, index, offset: offset2 };
       return (parentNode !== node.ownerDocument.documentElement ? nodeToParts(parentNode, null, filter3).concat(part) : [part]).filter((x3) => x3.index !== -1);
     };
     fromRange = (range, filter3) => {
@@ -2685,15 +2685,15 @@ var init_epub = __esm({
       __privateSet(this, _audioIndex, -1);
       __privateSet(this, _itemIndex, -1);
       __privateSet(this, _entries, $$$(doc, "par").reduce((arr, $par) => {
-        const text = resolve($2($par, "text")?.getAttribute("src"));
+        const text2 = resolve($2($par, "text")?.getAttribute("src"));
         const $audio = $2($par, "audio");
-        if (!text || !$audio) return arr;
+        if (!text2 || !$audio) return arr;
         const src = resolve($audio.getAttribute("src"));
         const begin = parseClock($audio.getAttribute("clipBegin"));
         const end = parseClock($audio.getAttribute("clipEnd"));
         const last = arr.at(-1);
-        if (last?.src === src) last.items.push({ text, begin, end });
-        else arr.push({ src, items: [{ text, begin, end }] });
+        if (last?.src === src) last.items.push({ text: text2, begin, end });
+        else arr.push({ src, items: [{ text: text2, begin, end }] });
         return arr;
       }, []));
       __privateSet(this, _lastMediaOverlayItem, item);
@@ -3236,12 +3236,12 @@ var init_comic_book = __esm({
       const load = async (name) => {
         if (cache.has(name)) return cache.get(name);
         const src = URL.createObjectURL(await loadBlob(name));
-        const page = URL.createObjectURL(
+        const page2 = URL.createObjectURL(
           new Blob([`<body style="margin: 0"><img src="${src}">`], { type: "text/html" })
         );
-        urls.set(name, [src, page]);
-        cache.set(name, page);
-        return page;
+        urls.set(name, [src, page2]);
+        cache.set(name, page2);
+        return page2;
       };
       const unload = (name) => {
         urls.get(name)?.forEach?.((url) => URL.revokeObjectURL(url));
@@ -3971,10 +3971,10 @@ var init_mobi = __esm({
       const huffRecord = await loadRecord(mobi.huffcdic);
       const { magic, offset1, offset2 } = getStruct(HUFF_HEADER, huffRecord);
       if (magic !== "HUFF") throw new Error("Invalid HUFF record");
-      const table1 = Array.from({ length: 256 }, (_2, i3) => offset1 + i3 * 4).map((offset) => getUint(huffRecord.slice(offset, offset + 4))).map((x3) => [x3 & 128, x3 & 31, x3 >>> 8]);
-      const table2 = [null].concat(Array.from({ length: 32 }, (_2, i3) => offset2 + i3 * 8).map((offset) => [
-        getUint(huffRecord.slice(offset, offset + 4)),
-        getUint(huffRecord.slice(offset + 4, offset + 8))
+      const table1 = Array.from({ length: 256 }, (_2, i3) => offset1 + i3 * 4).map((offset3) => getUint(huffRecord.slice(offset3, offset3 + 4))).map((x3) => [x3 & 128, x3 & 31, x3 >>> 8]);
+      const table2 = [null].concat(Array.from({ length: 32 }, (_2, i3) => offset2 + i3 * 8).map((offset3) => [
+        getUint(huffRecord.slice(offset3, offset3 + 4)),
+        getUint(huffRecord.slice(offset3 + 4, offset3 + 8))
       ]));
       const dictionary = [];
       for (let i3 = 1; i3 < mobi.numHuffcdic; i3++) {
@@ -3984,12 +3984,12 @@ var init_mobi = __esm({
         const n3 = Math.min(1 << cdic.codeLength, cdic.numEntries - dictionary.length);
         const buffer = record.slice(cdic.length);
         for (let i4 = 0; i4 < n3; i4++) {
-          const offset = getUint(buffer.slice(i4 * 2, i4 * 2 + 2));
-          const x3 = getUint(buffer.slice(offset, offset + 2));
+          const offset3 = getUint(buffer.slice(i4 * 2, i4 * 2 + 2));
+          const x3 = getUint(buffer.slice(offset3, offset3 + 2));
           const length = x3 & 32767;
           const decompressed = x3 & 32768;
           const value = new Uint8Array(
-            buffer.slice(offset + 2, offset + 2 + length)
+            buffer.slice(offset3 + 2, offset3 + 2 + length)
           );
           dictionary.push([value, decompressed]);
         }
@@ -4051,11 +4051,11 @@ var init_mobi = __esm({
         if (indx2.magic !== "INDX") throw new Error("Invalid INDX record");
         for (let j2 = 0; j2 < indx2.numRecords; j2++) {
           const offsetOffset = indx2.idxt + 4 + 2 * j2;
-          const offset = getUint(record.slice(offsetOffset, offsetOffset + 2));
-          const length = getUint(record.slice(offset, offset + 1));
-          const name = getString(record.slice(offset + 1, offset + 1 + length));
+          const offset2 = getUint(record.slice(offsetOffset, offsetOffset + 2));
+          const length = getUint(record.slice(offset2, offset2 + 1));
+          const name = getString(record.slice(offset2 + 1, offset2 + 1 + length));
           const tags = [];
-          const startPos = offset + 1 + length;
+          const startPos = offset2 + 1 + length;
           let controlByteIndex = 0;
           let pos = startPos + tagx.numControlBytes;
           for (const [tag, numValues, mask, end] of tagTable) {
@@ -4063,8 +4063,8 @@ var init_mobi = __esm({
               controlByteIndex++;
               continue;
             }
-            const offset2 = startPos + controlByteIndex;
-            const value = getUint(record.slice(offset2, offset2 + 1)) & mask;
+            const offset3 = startPos + controlByteIndex;
+            const value = getUint(record.slice(offset3, offset3 + 1)) & mask;
             if (value === mask) {
               if (countBitsSet(mask) > 1) {
                 const { value: value2, length: length2 } = getVarLen(array, pos);
@@ -4123,20 +4123,20 @@ var init_mobi = __esm({
       if (magic !== "EXTH") throw new Error("Invalid EXTH header");
       const decoder2 = getDecoder(encoding);
       const results = {};
-      let offset = 12;
+      let offset2 = 12;
       for (let i3 = 0; i3 < count; i3++) {
-        const type = getUint(buf.slice(offset, offset + 4));
-        const length = getUint(buf.slice(offset + 4, offset + 8));
+        const type = getUint(buf.slice(offset2, offset2 + 4));
+        const length = getUint(buf.slice(offset2 + 4, offset2 + 8));
         if (type in EXTH_RECORD_TYPE) {
           const [name, typ, many] = EXTH_RECORD_TYPE[type];
-          const data = buf.slice(offset + 8, offset + length);
+          const data = buf.slice(offset2 + 8, offset2 + length);
           const value = typ === "uint" ? getUint(data) : decoder2.decode(data);
           if (many) {
             results[name] ?? (results[name] = []);
             results[name].push(value);
           } else results[name] = value;
         }
-        offset += length;
+        offset2 += length;
       }
       return results;
     };
@@ -4263,9 +4263,9 @@ var init_mobi = __esm({
       }
       async getCover() {
         const { exth } = this.headers;
-        const offset = exth?.coverOffset < 4294967295 ? exth?.coverOffset : exth?.thumbnailOffset < 4294967295 ? exth?.thumbnailOffset : null;
-        if (offset != null) {
-          const buf = await this.loadResource(offset);
+        const offset2 = exth?.coverOffset < 4294967295 ? exth?.coverOffset : exth?.thumbnailOffset < 4294967295 ? exth?.thumbnailOffset : null;
+        if (offset2 != null) {
+          const buf = await this.loadResource(offset2);
           return new Blob([buf]);
         }
       }
@@ -4453,10 +4453,10 @@ var init_mobi = __esm({
         let arr = raw;
         if (fileposList.length) {
           arr = raw.subarray(0, fileposList[0].offset);
-          fileposList.forEach(({ filepos, offset }, i3) => {
+          fileposList.forEach(({ filepos, offset: offset2 }, i3) => {
             const next = fileposList[i3 + 1];
             const a3 = this.mobi.encode(`<a id="filepos${filepos}"></a>`);
-            arr = concatTypedArray3(arr, a3, raw.subarray(offset, next?.offset));
+            arr = concatTypedArray3(arr, a3, raw.subarray(offset2, next?.offset));
           });
         }
         const str = this.mobi.decode(arr).replaceAll(mbpPagebreakRegex, "");
@@ -4576,9 +4576,9 @@ var init_mobi = __esm({
           const fdstTable = Array.from(
             { length: fdst.numEntries },
             (_2, i3) => 12 + i3 * 8
-          ).map((offset) => [
-            getUint(fdstBuffer.slice(offset, offset + 4)),
-            getUint(fdstBuffer.slice(offset + 4, offset + 8))
+          ).map((offset2) => [
+            getUint(fdstBuffer.slice(offset2, offset2 + 4)),
+            getUint(fdstBuffer.slice(offset2 + 4, offset2 + 8))
           ]);
           __privateGet(this, _tables).fdstTable = fdstTable;
           __privateSet(this, _fullRawLength, fdstTable[fdstTable.length - 1][1]);
@@ -4739,18 +4739,18 @@ var init_mobi = __esm({
         let skeleton = raw.slice(0, skel.length);
         for (const frag of frags) {
           const insertOffset = frag.insertOffset - skel.offset;
-          const offset = skel.length + frag.offset;
-          const fragRaw = raw.slice(offset, offset + frag.length);
+          const offset2 = skel.length + frag.offset;
+          const fragRaw = raw.slice(offset2, offset2 + frag.length);
           skeleton = concatTypedArray3(
             skeleton.slice(0, insertOffset),
             fragRaw,
             skeleton.slice(insertOffset)
           );
           const offsets = __privateGet(this, _fragmentOffsets).get(frag.index);
-          if (offsets) for (const offset2 of offsets) {
-            const str = this.mobi.decode(fragRaw).slice(offset2);
+          if (offsets) for (const offset3 of offsets) {
+            const str = this.mobi.decode(fragRaw).slice(offset3);
             const selector = getFragmentSelector(str);
-            __privateMethod(this, _KF8_instances, setFragmentSelector_fn).call(this, frag.index, offset2, selector);
+            __privateMethod(this, _KF8_instances, setFragmentSelector_fn).call(this, frag.index, offset3, selector);
           }
         }
         return this.mobi.decode(skeleton);
@@ -4789,8 +4789,8 @@ var init_mobi = __esm({
         if (saved) return { index, anchor: (doc) => doc.querySelector(saved) };
         const { skel, frags } = __privateGet(this, _sections2)[index];
         const frag = frags.find((frag2) => frag2.index === fid);
-        const offset = skel.offset + skel.length + frag.offset;
-        const fragRaw = await this.loadRaw(offset, offset + frag.length);
+        const offset2 = skel.offset + skel.length + frag.offset;
+        const fragRaw = await this.loadRaw(offset2, offset2 + frag.length);
         const str = this.mobi.decode(fragRaw).slice(off);
         const selector = getFragmentSelector(str);
         __privateMethod(this, _KF8_instances, setFragmentSelector_fn).call(this, fid, off, selector);
@@ -4826,13 +4826,13 @@ var init_mobi = __esm({
     _type2 = new WeakMap();
     _inlineMap = new WeakMap();
     _KF8_instances = new WeakSet();
-    setFragmentSelector_fn = function(id, offset, selector) {
+    setFragmentSelector_fn = function(id, offset2, selector) {
       const map = __privateGet(this, _fragmentSelectors).get(id);
-      if (map) map.set(offset, selector);
+      if (map) map.set(offset2, selector);
       else {
         const map2 = /* @__PURE__ */ new Map();
         __privateGet(this, _fragmentSelectors).set(id, map2);
-        map2.set(offset, selector);
+        map2.set(offset2, selector);
       }
     };
   }
@@ -6290,10 +6290,10 @@ var init_paginator = __esm({
       }
       scrollBy(dx, dy) {
         const delta = __privateGet(this, _vertical2) ? dy : dx;
-        const [offset, a3, b3] = __privateGet(this, _scrollBounds);
+        const [offset2, a3, b3] = __privateGet(this, _scrollBounds);
         const rtl = __privateGet(this, _rtl2);
-        const min = rtl ? offset - b3 : offset - a3;
-        const max = rtl ? offset + a3 : offset + b3;
+        const min = rtl ? offset2 - b3 : offset2 - a3;
+        const max = rtl ? offset2 + a3 : offset2 + b3;
         this.containerPosition = Math.max(min, Math.min(
           max,
           this.containerPosition + delta
@@ -6301,16 +6301,16 @@ var init_paginator = __esm({
       }
       snap(vx, vy) {
         const velocity = __privateGet(this, _vertical2) ? vy : vx;
-        const [offset, a3, b3] = __privateGet(this, _scrollBounds);
+        const [offset2, a3, b3] = __privateGet(this, _scrollBounds);
         const { start, end, pages, size } = this;
-        const min = Math.abs(offset) - a3;
-        const max = Math.abs(offset) + b3;
+        const min = Math.abs(offset2) - a3;
+        const max = Math.abs(offset2) + b3;
         const d2 = velocity * (__privateGet(this, _rtl2) ? -size : size);
-        const page = Math.floor(
+        const page2 = Math.floor(
           Math.max(min, Math.min(max, (start + end) / 2 + (isNaN(d2) ? 0 : d2))) / size
         );
-        __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, page, "snap").then(() => {
-          const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null;
+        __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, page2, "snap").then(() => {
+          const dir = page2 <= 0 ? -1 : page2 >= pages - 1 ? 1 : null;
           if (dir) return __privateMethod(this, _Paginator_instances, goTo_fn).call(this, {
             index: __privateMethod(this, _Paginator_instances, adjacentIndex_fn).call(this, dir),
             anchor: dir < 0 ? () => 1 : () => 0
@@ -6551,39 +6551,39 @@ var init_paginator = __esm({
     };
     scrollToRect_fn = async function(rect, reason) {
       if (this.scrolled) {
-        const offset2 = __privateMethod(this, _Paginator_instances, getRectMapper_fn).call(this)(rect).left - __privateGet(this, _margin);
-        return __privateMethod(this, _Paginator_instances, scrollTo_fn).call(this, offset2, reason);
+        const offset3 = __privateMethod(this, _Paginator_instances, getRectMapper_fn).call(this)(rect).left - __privateGet(this, _margin);
+        return __privateMethod(this, _Paginator_instances, scrollTo_fn).call(this, offset3, reason);
       }
-      const offset = __privateMethod(this, _Paginator_instances, getRectMapper_fn).call(this)(rect).left;
-      return __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, Math.floor(offset / this.size) + (__privateGet(this, _rtl2) ? -1 : 1), reason);
+      const offset2 = __privateMethod(this, _Paginator_instances, getRectMapper_fn).call(this)(rect).left;
+      return __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, Math.floor(offset2 / this.size) + (__privateGet(this, _rtl2) ? -1 : 1), reason);
     };
-    scrollTo_fn = async function(offset, reason, smooth) {
+    scrollTo_fn = async function(offset2, reason, smooth) {
       const { size } = this;
-      if (this.containerPosition === offset) {
-        __privateSet(this, _scrollBounds, [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]);
+      if (this.containerPosition === offset2) {
+        __privateSet(this, _scrollBounds, [offset2, this.atStart ? 0 : size, this.atEnd ? 0 : size]);
         __privateMethod(this, _Paginator_instances, afterScroll_fn).call(this, reason);
         return;
       }
-      if (this.scrolled && __privateGet(this, _vertical2)) offset = -offset;
+      if (this.scrolled && __privateGet(this, _vertical2)) offset2 = -offset2;
       if ((reason === "snap" || smooth) && this.hasAttribute("animated")) return animate(
         this.containerPosition,
-        offset,
+        offset2,
         300,
         easeOutQuad,
         (x3) => this.containerPosition = x3
       ).then(() => {
-        __privateSet(this, _scrollBounds, [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]);
+        __privateSet(this, _scrollBounds, [offset2, this.atStart ? 0 : size, this.atEnd ? 0 : size]);
         __privateMethod(this, _Paginator_instances, afterScroll_fn).call(this, reason);
       });
       else {
-        this.containerPosition = offset;
-        __privateSet(this, _scrollBounds, [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]);
+        this.containerPosition = offset2;
+        __privateSet(this, _scrollBounds, [offset2, this.atStart ? 0 : size, this.atEnd ? 0 : size]);
         __privateMethod(this, _Paginator_instances, afterScroll_fn).call(this, reason);
       }
     };
-    scrollToPage_fn = async function(page, reason, smooth) {
-      const offset = this.size * (__privateGet(this, _rtl2) ? -page : page);
-      return __privateMethod(this, _Paginator_instances, scrollTo_fn).call(this, offset, reason, smooth);
+    scrollToPage_fn = async function(page2, reason, smooth) {
+      const offset2 = this.size * (__privateGet(this, _rtl2) ? -page2 : page2);
+      return __privateMethod(this, _Paginator_instances, scrollTo_fn).call(this, offset2, reason, smooth);
     };
     scrollToAnchor_fn = async function(anchor, reason = "anchor") {
       __privateSet(this, _anchor, anchor);
@@ -6629,9 +6629,9 @@ var init_paginator = __esm({
       const detail = { reason, range, index };
       if (this.scrolled) detail.fraction = this.start / this.viewSize;
       else if (this.pages > 0) {
-        const { page, pages } = this;
-        __privateGet(this, _header).style.visibility = page > 1 ? "visible" : "hidden";
-        detail.fraction = (page - 1) / (pages - 2);
+        const { page: page2, pages } = this;
+        __privateGet(this, _header).style.visibility = page2 > 1 ? "visible" : "hidden";
+        detail.fraction = (page2 - 1) / (pages - 2);
         detail.size = 1 / (pages - 2);
       }
       this.dispatchEvent(new CustomEvent("relocate", { detail }));
@@ -6692,8 +6692,8 @@ var init_paginator = __esm({
         return !this.atStart;
       }
       if (this.atStart) return;
-      const page = this.page - 1;
-      return __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, page, "page", true).then(() => page <= 0);
+      const page2 = this.page - 1;
+      return __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, page2, "page", true).then(() => page2 <= 0);
     };
     scrollNext_fn = function(distance) {
       if (!__privateGet(this, _view)) return true;
@@ -6702,9 +6702,9 @@ var init_paginator = __esm({
         return !this.atEnd;
       }
       if (this.atEnd) return;
-      const page = this.page + 1;
+      const page2 = this.page + 1;
       const pages = this.pages;
-      return __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, page, "page", true).then(() => page >= pages - 1);
+      return __privateMethod(this, _Paginator_instances, scrollToPage_fn).call(this, page2, "page", true).then(() => page2 >= pages - 1);
     };
     adjacentIndex_fn = function(dir) {
       for (let index = __privateGet(this, _index2) + dir; __privateMethod(this, _Paginator_instances, canGoToIndex_fn).call(this, index); index += dir)
@@ -7979,13 +7979,13 @@ function isCodeSelection(source, start, end) {
   const selectedText = source.slice(start, end);
   return isInsideFencedCode(source, start) || hasCodeIndent(selectedText);
 }
-function isInsideFencedCode(source, offset) {
-  const before = source.slice(0, offset);
+function isInsideFencedCode(source, offset2) {
+  const before = source.slice(0, offset2);
   const fenceMatches = before.match(/^```/gm);
   return Boolean(fenceMatches && fenceMatches.length % 2 === 1);
 }
-function hasCodeIndent(text) {
-  return /^[ \t]{2,}/m.test(text) || /\n[ \t]{2,}\S/.test(text);
+function hasCodeIndent(text2) {
+  return /^[ \t]{2,}/m.test(text2) || /\n[ \t]{2,}\S/.test(text2);
 }
 function normalizeLineEndings(content) {
   return content.replace(/\r\n/g, "\n");
@@ -8007,24 +8007,24 @@ function related(doc, target) {
     throw new Error("\u65E7\u6279\u6CE8\u5173\u8054\u4E0D\u660E\u786E\uFF0C\u5DF2\u505C\u6B62");
   }
   const parent = highlight ?? (legacy.length ? nearby[0] : void 0);
-  const records = parent ? [parent, ...doc.comments.filter((n3) => n3.highlightId === parent.id || legacy.includes(n3))] : [selected];
-  if (!records.every(same) || records.some((m3) => !m3.id || [...doc.highlights, ...doc.comments].filter((x3) => x3.id === m3.id).length !== 1)) {
+  const records2 = parent ? [parent, ...doc.comments.filter((n3) => n3.highlightId === parent.id || legacy.includes(n3))] : [selected];
+  if (!records2.every(same) || records2.some((m3) => !m3.id || [...doc.highlights, ...doc.comments].filter((x3) => x3.id === m3.id).length !== 1)) {
     throw new Error("\u5173\u8054\u8BB0\u5F55\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62");
   }
-  return records;
+  return records2;
 }
 function planRepair(doc, target, next) {
-  const records = related(doc, target);
-  if (!doc.filePath.toLowerCase().endsWith(".md") || !records.some((m3) => m3.orphaned) || !next.selectedText.trim()) {
+  const records2 = related(doc, target);
+  if (!doc.filePath.toLowerCase().endsWith(".md") || !records2.some((m3) => m3.orphaned) || !next.selectedText.trim()) {
     throw new Error("\u4EC5\u53EF\u91CD\u65B0\u5B9A\u4F4D\u5DF2\u5931\u8054\u7684 Markdown \u6279\u6CE8");
   }
-  const before = records.map(({ id, anchor, orphaned }) => ({ id, anchor, orphaned }));
-  const after = records.map(({ id }) => ({ id, anchor: next, orphaned: false }));
+  const before = records2.map(({ id, anchor, orphaned }) => ({ id, anchor, orphaned }));
+  const after = records2.map(({ id }) => ({ id, anchor: next, orphaned: false }));
   return { path: doc.filePath, target, before, after };
 }
 function applyRepair(doc, change) {
-  const records = related(doc, change.target);
-  const state = records.map(({ id, anchor, orphaned }) => ({ id, anchor, orphaned }));
+  const records2 = related(doc, change.target);
+  const state = records2.map(({ id, anchor, orphaned }) => ({ id, anchor, orphaned }));
   if (doc.filePath !== change.path || JSON.stringify(state) !== JSON.stringify(change.before)) {
     throw new Error("\u951A\u70B9\u6216\u5173\u8054\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
   }
@@ -8032,7 +8032,7 @@ function applyRepair(doc, change) {
   const update = (item) => patches.has(item.id) ? { ...item, ...patches.get(item.id) } : item;
   const result = { ...doc, highlights: doc.highlights.map(update), comments: doc.comments.map(update) };
   const next = related(result, change.target);
-  if (next.length !== records.length || next.some((m3) => !patches.has(m3.id))) throw new Error("\u65B0\u4F4D\u7F6E\u5B58\u5728\u5173\u8054\u51B2\u7A81");
+  if (next.length !== records2.length || next.some((m3) => !patches.has(m3.id))) throw new Error("\u65B0\u4F4D\u7F6E\u5B58\u5728\u5173\u8054\u51B2\u7A81");
   return result;
 }
 
@@ -8174,9 +8174,9 @@ var AnnotationHealth = class extends import_obsidian2.Modal {
     rows.sort((a3, b3) => Number(pending2(a3.reason)) - Number(pending2(b3.reason)));
     status.setText("\u5DF2\u68C0\u67E5 " + count + " \u4E2A\u6765\u6E90 \xB7 " + rows.filter((r3) => !pending2(r3.reason)).length + " \u9879\u9700\u6838\u5BF9");
     const more = this.contentEl.createEl("button", { text: "\u663E\u793A\u66F4\u591A" });
-    let offset = 0;
+    let offset2 = 0;
     const append = () => {
-      for (const row of rows.slice(offset, offset + 40)) {
+      for (const row of rows.slice(offset2, offset2 + 40)) {
         const item = list.createDiv({ cls: "yh-health-row" });
         const copy = item.createEl("button", { cls: "yh-icon-btn", attr: { "aria-label": "\u590D\u5236\u68C0\u67E5\u7ED3\u679C", title: "\u590D\u5236\u68C0\u67E5\u7ED3\u679C" } });
         (0, import_obsidian2.setIcon)(copy, "copy");
@@ -8185,8 +8185,8 @@ var AnnotationHealth = class extends import_obsidian2.Modal {
         item.createDiv({ text: row.path });
         item.createEl("small", { text: row.excerpt });
       }
-      offset += 40;
-      if (offset >= rows.length) more.remove();
+      offset2 += 40;
+      if (offset2 >= rows.length) more.remove();
     };
     more.onclick = append;
     append();
@@ -8548,28 +8548,28 @@ function suffixScore(expected, actual) {
   return shared / Math.max(expected.length, actual.length);
 }
 function normalizeWithMap(value) {
-  let text = "";
+  let text2 = "";
   const map = [];
   let pendingSpace = false;
   for (let index = 0; index < value.length; index += 1) {
     const char = value[index];
     if (/\s/.test(char)) {
-      pendingSpace = text.length > 0;
+      pendingSpace = text2.length > 0;
       continue;
     }
     if (pendingSpace) {
-      text += " ";
+      text2 += " ";
       map.push(index);
       pendingSpace = false;
     }
-    text += char.toLowerCase();
+    text2 += char.toLowerCase();
     map.push(index);
   }
-  return { text: text.trim(), map };
+  return { text: text2.trim(), map };
 }
 function collectText(root) {
   const segments = [];
-  let text = "";
+  let text2 = "";
   const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node2) {
       const parent = node2.parentElement;
@@ -8591,12 +8591,12 @@ function collectText(root) {
   });
   let node = walker.nextNode();
   while (node) {
-    const start = text.length;
-    text += node.textContent ?? "";
-    segments.push({ node, start, end: text.length });
+    const start = text2.length;
+    text2 += node.textContent ?? "";
+    segments.push({ node, start, end: text2.length });
     node = walker.nextNode();
   }
-  return { text, segments };
+  return { text: text2, segments };
 }
 function wrapRange(segments, range, color, id) {
   const touched = segments.filter((segment) => segment.end > range.start && segment.start < range.end);
@@ -8963,9 +8963,9 @@ var SelectionToolbar = class {
       this.hide();
       return;
     }
-    const text = selection.toString().trim();
+    const text2 = selection.toString().trim();
     const range = selection.getRangeAt(0);
-    if (!text || !isSelectionInsideAnnotatableContent(range)) {
+    if (!text2 || !isSelectionInsideAnnotatableContent(range)) {
       this.hide();
       return;
     }
@@ -9120,10 +9120,10 @@ var PdfViewerAdapter = class {
     }
     const pdfViewer = context.pdfViewer;
     const location = pdfViewer?._location;
-    const page = this.validPage(location?.pageNumber) ?? this.validPage(pdfViewer?.currentPageNumber) ?? this.validPage(this.getGlobalPdfViewerAppPage()) ?? this.validPage(this.readActivePageInput()) ?? this.validPage(this.computePageFromViewport(context)) ?? 0;
+    const page2 = this.validPage(location?.pageNumber) ?? this.validPage(pdfViewer?.currentPageNumber) ?? this.validPage(this.getGlobalPdfViewerAppPage()) ?? this.validPage(this.readActivePageInput()) ?? this.validPage(this.computePageFromViewport(context)) ?? 0;
     const totalPages = this.validPage(pdfViewer?.pagesCount) ?? this.pages(context).length;
     return {
-      page,
+      page: page2,
       left: location?.left,
       top: location?.top,
       zoom: typeof pdfViewer?.currentScale === "number" ? pdfViewer.currentScale : void 0,
@@ -9140,7 +9140,7 @@ var PdfViewerAdapter = class {
     if (!context) {
       return [];
     }
-    const viewerPages = context.pdfViewer?._pages?.map((page) => page.div).filter((page) => page instanceof HTMLElement);
+    const viewerPages = context.pdfViewer?._pages?.map((page2) => page2.div).filter((page2) => page2 instanceof HTMLElement);
     if (viewerPages?.length) {
       return viewerPages;
     }
@@ -9154,15 +9154,15 @@ var PdfViewerAdapter = class {
     if (childPage instanceof HTMLElement) {
       return childPage;
     }
-    return this.pages(context).find((page) => this.pageNumber(page, context) === pageNumber) ?? null;
+    return this.pages(context).find((page2) => this.pageNumber(page2, context) === pageNumber) ?? null;
   }
-  pageNumber(page, context = this.getContext()) {
-    const attr = page.dataset.pageNumber ?? page.getAttr("data-page-number");
+  pageNumber(page2, context = this.getContext()) {
+    const attr = page2.dataset.pageNumber ?? page2.getAttr("data-page-number");
     const parsed = attr ? Number.parseInt(attr, 10) : NaN;
     if (Number.isFinite(parsed) && parsed >= 1) {
       return parsed;
     }
-    return Math.max(1, this.pages(context).indexOf(page) + 1);
+    return Math.max(1, this.pages(context).indexOf(page2) + 1);
   }
   async goToPage(pageNumber, options = {}) {
     const context = this.getContext();
@@ -9185,13 +9185,13 @@ var PdfViewerAdapter = class {
         console.warn("yh-inklight: pdf viewer navigation failed, falling back to DOM scroll", error);
       }
     }
-    const page = await this.waitForPage(pageNumber, context);
-    if (!page) {
+    const page2 = await this.waitForPage(pageNumber, context);
+    if (!page2) {
       return false;
     }
-    page.scrollIntoView({ block: options.block ?? "center" });
+    page2.scrollIntoView({ block: options.block ?? "center" });
     if (options.flash ?? true) {
-      this.flashPage(page);
+      this.flashPage(page2);
     }
     return true;
   }
@@ -9200,15 +9200,15 @@ var PdfViewerAdapter = class {
     if (!context) {
       return false;
     }
-    for (const page of this.pages(context)) {
-      callback(this.pageNumber(page, context), page, false);
+    for (const page2 of this.pages(context)) {
+      callback(this.pageNumber(page2, context), page2, false);
     }
     return this.registerPdfEvent(context, "pagerendered", (data) => {
       const payload = data;
       const pageNumber = this.validPage(payload.pageNumber);
-      const page = payload.source?.div ?? (pageNumber ? this.pageElement(pageNumber, context) : null);
-      if (pageNumber && page) {
-        callback(pageNumber, page, true);
+      const page2 = payload.source?.div ?? (pageNumber ? this.pageElement(pageNumber, context) : null);
+      if (pageNumber && page2) {
+        callback(pageNumber, page2, true);
       }
     });
   }
@@ -9225,15 +9225,15 @@ var PdfViewerAdapter = class {
     return this.registerPdfEvent(context, "textlayerrendered", (data) => {
       const payload = data;
       const pageNumber = this.validPage(payload.pageNumber);
-      const page = payload.source?.div ?? (pageNumber ? this.pageElement(pageNumber, context) : null);
-      if (pageNumber && page) {
-        callback(pageNumber, page, true);
+      const page2 = payload.source?.div ?? (pageNumber ? this.pageElement(pageNumber, context) : null);
+      if (pageNumber && page2) {
+        callback(pageNumber, page2, true);
       }
     });
   }
-  flashPage(page) {
-    page.addClass("yh-flash-target");
-    window.setTimeout(() => page.removeClass("yh-flash-target"), 850);
+  flashPage(page2) {
+    page2.addClass("yh-flash-target");
+    window.setTimeout(() => page2.removeClass("yh-flash-target"), 850);
   }
   async waitForPage(pageNumber, context) {
     const immediate = this.pageElement(pageNumber, context);
@@ -9243,9 +9243,9 @@ var PdfViewerAdapter = class {
     return new Promise((resolve) => {
       let attempts = 0;
       const tick = () => {
-        const page = this.pageElement(pageNumber, context);
-        if (page || attempts >= 20) {
-          resolve(page);
+        const page2 = this.pageElement(pageNumber, context);
+        if (page2 || attempts >= 20) {
+          resolve(page2);
           return;
         }
         attempts += 1;
@@ -9272,12 +9272,12 @@ var PdfViewerAdapter = class {
     const centerY = viewport.top + viewport.height / 2;
     let closestPage = 1;
     let closestDist = Infinity;
-    for (const page of pages) {
-      const rect = page.getBoundingClientRect();
+    for (const page2 of pages) {
+      const rect = page2.getBoundingClientRect();
       const dist = Math.abs(rect.top + rect.height / 2 - centerY);
       if (dist < closestDist) {
         closestDist = dist;
-        closestPage = this.pageNumber(page, context);
+        closestPage = this.pageNumber(page2, context);
       }
     }
     return closestPage;
@@ -9342,27 +9342,27 @@ function offsetWithin(root, target, rangeOffset) {
     range.setEnd(root, rangeOffset);
     return range.toString().length;
   }
-  let offset = 0;
+  let offset2 = 0;
   const iterator = root.ownerDocument.createNodeIterator(root, NodeFilter.SHOW_TEXT);
   for (let node = iterator.nextNode(); node; node = iterator.nextNode()) {
     if (node === target) {
-      return offset + rangeOffset;
+      return offset2 + rangeOffset;
     }
-    offset += node.textContent?.length ?? 0;
+    offset2 += node.textContent?.length ?? 0;
   }
-  return offset + rangeOffset;
+  return offset2 + rangeOffset;
 }
 
 // src/pdf/pdfSelection.ts
 var excluded = ".internal-embed, .pdf-embed, .sidebar, .modal-container, input, textarea, [contenteditable=true]";
 function pageFor(node, viewer) {
   const element = node.nodeType === 1 ? node : node.parentElement;
-  const page = element?.closest(".textLayer")?.closest(".page[data-page-number]");
-  if (!page || element?.closest(excluded) || page.closest(".pdfViewer") !== viewer) return null;
-  return page;
+  const page2 = element?.closest(".textLayer")?.closest(".page[data-page-number]");
+  if (!page2 || element?.closest(excluded) || page2.closest(".pdfViewer") !== viewer) return null;
+  return page2;
 }
-function ownsPage(source, page, number) {
-  return loadedPdfPage(source.child, number) === page && page.isConnected && page.closest(".pdfViewer") === source.viewer;
+function ownsPage(source, page2, number) {
+  return loadedPdfPage(source.child, number) === page2 && page2.isConnected && page2.closest(".pdfViewer") === source.viewer;
 }
 function sourceCheck(source, pages) {
   const { path, stat: { mtime, size } } = source.file;
@@ -9370,18 +9370,18 @@ function sourceCheck(source, pages) {
   const pdf = source.pdf;
   if (pdf && typeof pdf === "object") identities.add(pdf);
   const numbers = [...pages.keys()];
-  for (const page of pages.values()) {
-    identities.add(page);
-    const layer = page.querySelector(".textLayer");
+  for (const page2 of pages.values()) {
+    identities.add(page2);
+    const layer = page2.querySelector(".textLayer");
     if (layer) identities.add(layer);
   }
   const hasPdf = !!pdf;
   return (next) => {
     if (!next || !identities.has(next.file) || !identities.has(next.doc) || !identities.has(next.leaf) || !identities.has(next.viewer) || !identities.has(next.child) || next.file.path !== path || next.file.stat.mtime !== mtime || next.file.stat.size !== size || (hasPdf ? !next.pdf || typeof next.pdf !== "object" || !identities.has(next.pdf) : !!next.pdf)) return false;
     return numbers.every((number) => {
-      const page = loadedPdfPage(next.child, number);
-      const layer = page?.querySelector(".textLayer");
-      return !!page && !!layer && identities.has(page) && identities.has(layer) && page.isConnected && Number(page.dataset.pageNumber) === number && page.closest(".pdfViewer") === next.viewer;
+      const page2 = loadedPdfPage(next.child, number);
+      const layer = page2?.querySelector(".textLayer");
+      return !!page2 && !!layer && identities.has(page2) && identities.has(layer) && page2.isConnected && Number(page2.dataset.pageNumber) === number && page2.closest(".pdfViewer") === next.viewer;
     });
   };
 }
@@ -9402,15 +9402,15 @@ function takePdfSelection(source) {
     const end = Number(last.dataset.pageNumber);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start || !ownsPage(source, first, start) || !ownsPage(source, last, end)) return null;
     if (first === last) textRange ?? (textRange = textRangeFromSelection(first, range) ?? void 0);
-    let page = first;
+    let page2 = first;
     for (let number = start; number <= end; number++) {
-      if (!page || Number(page.dataset.pageNumber) !== number || !ownsPage(source, page, number)) return null;
-      const layer = page.querySelector(".textLayer");
-      if (!layer || layer.closest(excluded) || !layer.hasChildNodes() || page === first && !layer.contains(range.startContainer) || page === last && !layer.contains(range.endContainer)) return null;
+      if (!page2 || Number(page2.dataset.pageNumber) !== number || !ownsPage(source, page2, number)) return null;
+      const layer = page2.querySelector(".textLayer");
+      if (!layer || layer.closest(excluded) || !layer.hasChildNodes() || page2 === first && !layer.contains(range.startContainer) || page2 === last && !layer.contains(range.endContainer)) return null;
       const part = range.cloneRange();
-      if (page !== first) part.setStart(layer, 0);
-      if (page !== last) part.setEnd(layer, layer.childNodes.length);
-      const box = page.getBoundingClientRect();
+      if (page2 !== first) part.setStart(layer, 0);
+      if (page2 !== last) part.setEnd(layer, layer.childNodes.length);
+      const box = page2.getBoundingClientRect();
       if (!box.width || !box.height) return null;
       const before = rects.length;
       for (const rect of Array.from(part.getClientRects())) {
@@ -9424,8 +9424,8 @@ function takePdfSelection(source) {
         rects.push({ pageNumber: number, left, top, width, height });
       }
       if (rects.length === before) return null;
-      pages.set(number, page);
-      page = page.nextElementSibling;
+      pages.set(number, page2);
+      page2 = page2.nextElementSibling;
     }
   }
   if (!rects.length) return null;
@@ -9506,8 +9506,8 @@ var PdfAnnotationLayer = class {
         this.scheduleRender();
       }
     }, { passive: true, capture: true });
-    this.observer = new MutationObserver((records) => {
-      if (records.some((record) => !isPdfOverlayMutation(record))) this.scheduleRender();
+    this.observer = new MutationObserver((records2) => {
+      if (records2.some((record) => !isPdfOverlayMutation(record))) this.scheduleRender();
     });
     if (typeof ResizeObserver !== "undefined") this.resizeObserver = new ResizeObserver(() => this.scheduleRender());
     this.options.component.register(() => this.destroy());
@@ -9777,19 +9777,19 @@ var PdfAnnotationLayer = class {
     }
     const hostRect = host.getBoundingClientRect();
     const viewerRect = this.lifecycleHost?.getBoundingClientRect();
-    const pages = new Map(this.pages().map((page) => [this.pageNumber(page), page]));
+    const pages = new Map(this.pages().map((page2) => [this.pageNumber(page2), page2]));
     const pageRects = /* @__PURE__ */ new Map();
     const overlays = [];
     const annotations = [...document2.pdfHighlights, ...document2.pdfComments].filter((item) => !item.orphaned);
     for (const annotation of annotations) {
       for (const rect of annotation.anchor.rects) {
-        const page = pages.get(rect.pageNumber);
-        if (!page) {
+        const page2 = pages.get(rect.pageNumber);
+        if (!page2) {
           continue;
         }
         let pageRect = pageRects.get(rect.pageNumber);
         if (!pageRect) {
-          pageRect = page.getBoundingClientRect();
+          pageRect = page2.getBoundingClientRect();
           pageRects.set(rect.pageNumber, pageRect);
         }
         if (viewerRect && (pageRect.bottom < viewerRect.top - 200 || pageRect.top > viewerRect.bottom + 200)) continue;
@@ -9893,8 +9893,8 @@ var PdfAnnotationLayer = class {
   pages() {
     return this.viewerAdapter.pages();
   }
-  pageNumber(page) {
-    return this.viewerAdapter.pageNumber(page);
+  pageNumber(page2) {
+    return this.viewerAdapter.pageNumber(page2);
   }
   activeViewer() {
     return this.viewerAdapter.getContext()?.viewerEl ?? null;
@@ -10025,12 +10025,12 @@ var MANAGED_START = "<!-- yh-inklight:managed:start -->";
 var MANAGED_END = "<!-- yh-inklight:managed:end -->";
 function createEntry(mode, highlight, comment, tags) {
   const anchor = (highlight ?? comment).anchor;
-  const page = "pageNumber" in anchor ? anchor.pageNumber : void 0;
+  const page2 = "pageNumber" in anchor ? anchor.pageNumber : void 0;
   const chapter = "chapter" in anchor ? anchor.chapter : void 0;
   return {
     mode,
     id: (highlight ?? comment).id,
-    page,
+    page: page2,
     chapter,
     color: (highlight ?? comment).color,
     text: anchor.selectedText,
@@ -10336,8 +10336,8 @@ var AnnotationSettingsTab = class extends import_obsidian11.PluginSettingTab {
         await this.plugin.saveSettings();
       });
     });
-    new import_obsidian11.Setting(containerEl).setName("\u9ED8\u8BA4\u4F5C\u8005").addText((text) => {
-      text.setValue(this.plugin.settings.defaultAuthor).onChange(async (value) => {
+    new import_obsidian11.Setting(containerEl).setName("\u9ED8\u8BA4\u4F5C\u8005").addText((text2) => {
+      text2.setValue(this.plugin.settings.defaultAuthor).onChange(async (value) => {
         this.plugin.settings.defaultAuthor = value.trim() || "\u8BFB\u8005";
         await this.plugin.saveSettings();
       });
@@ -10356,14 +10356,14 @@ var AnnotationSettingsTab = class extends import_obsidian11.PluginSettingTab {
   }
   renderExportSettings() {
     new import_obsidian11.Setting(this.containerEl).setName("\u624B\u52A8\u5BFC\u51FA \xB7 \u6279\u6CE8\u6458\u8981").setHeading();
-    new import_obsidian11.Setting(this.containerEl).setName("\u6279\u6CE8\u5BFC\u51FA\u6587\u4EF6\u5939").setDesc("\u4EC5\u5F71\u54CD\u4E4B\u540E\u5BFC\u51FA\u7684 Markdown \u6458\u8981\u3002\u586B\u5199\u5E93\u5185\u8DEF\u5F84\uFF0C\u8F93\u5165 / \u4FDD\u5B58\u5230\u5E93\u6839\u76EE\u5F55\uFF1B\u7559\u7A7A\u65F6\u5355\u6587\u4EF6\u5BFC\u51FA\u4E0E\u539F\u6587\u540C\u76EE\u5F55\uFF0C\u5168\u5E93\u5BFC\u51FA\u5230\u5E93\u6839\u76EE\u5F55\u3002").addText((text) => {
-      text.setValue(this.plugin.settings.exportFolder);
-      new VaultFolderSuggest(this.app, text.inputEl);
-      text.onChange(async (value) => {
+    new import_obsidian11.Setting(this.containerEl).setName("\u6279\u6CE8\u5BFC\u51FA\u6587\u4EF6\u5939").setDesc("\u4EC5\u5F71\u54CD\u4E4B\u540E\u5BFC\u51FA\u7684 Markdown \u6458\u8981\u3002\u586B\u5199\u5E93\u5185\u8DEF\u5F84\uFF0C\u8F93\u5165 / \u4FDD\u5B58\u5230\u5E93\u6839\u76EE\u5F55\uFF1B\u7559\u7A7A\u65F6\u5355\u6587\u4EF6\u5BFC\u51FA\u4E0E\u539F\u6587\u540C\u76EE\u5F55\uFF0C\u5168\u5E93\u5BFC\u51FA\u5230\u5E93\u6839\u76EE\u5F55\u3002").addText((text2) => {
+      text2.setValue(this.plugin.settings.exportFolder);
+      new VaultFolderSuggest(this.app, text2.inputEl);
+      text2.onChange(async (value) => {
         const folder = normalizeExportFolder(value);
-        text.inputEl.setCustomValidity(folder === null ? "\u8BF7\u8F93\u5165\u6709\u6548\u7684\u5E93\u5185\u6587\u4EF6\u5939\u8DEF\u5F84" : "");
+        text2.inputEl.setCustomValidity(folder === null ? "\u8BF7\u8F93\u5165\u6709\u6548\u7684\u5E93\u5185\u6587\u4EF6\u5939\u8DEF\u5F84" : "");
         if (folder === null) {
-          text.inputEl.reportValidity();
+          text2.inputEl.reportValidity();
           return;
         }
         this.plugin.settings.exportFolder = folder;
@@ -10374,16 +10374,16 @@ var AnnotationSettingsTab = class extends import_obsidian11.PluginSettingTab {
   renderReadingNoteSettings() {
     const { containerEl } = this;
     new import_obsidian11.Setting(containerEl).setName("\u81EA\u52A8\u540C\u6B65 \xB7 \u9605\u8BFB\u7B14\u8BB0").setHeading();
-    new import_obsidian11.Setting(containerEl).setName("\u9605\u8BFB\u7B14\u8BB0\u6587\u4EF6\u5939").setDesc("\u65B0\u5EFA PDF \u548C\u7535\u5B50\u4E66\u9605\u8BFB\u7B14\u8BB0\u65F6\u4F7F\u7528\u3002\u5DF2\u7ED1\u5B9A\u7684\u7B14\u8BB0\u4ECD\u5728\u539F\u4F4D\u7F6E\u540C\u6B65\uFF0C\u4E0D\u5F71\u54CD\u624B\u52A8\u5BFC\u51FA\u7684\u6458\u8981\u3002").addText((text) => {
-      text.setValue(this.plugin.settings.readingNoteFolder);
-      new VaultFolderSuggest(this.app, text.inputEl);
-      text.onChange(async (value) => {
+    new import_obsidian11.Setting(containerEl).setName("\u9605\u8BFB\u7B14\u8BB0\u6587\u4EF6\u5939").setDesc("\u65B0\u5EFA PDF \u548C\u7535\u5B50\u4E66\u9605\u8BFB\u7B14\u8BB0\u65F6\u4F7F\u7528\u3002\u5DF2\u7ED1\u5B9A\u7684\u7B14\u8BB0\u4ECD\u5728\u539F\u4F4D\u7F6E\u540C\u6B65\uFF0C\u4E0D\u5F71\u54CD\u624B\u52A8\u5BFC\u51FA\u7684\u6458\u8981\u3002").addText((text2) => {
+      text2.setValue(this.plugin.settings.readingNoteFolder);
+      new VaultFolderSuggest(this.app, text2.inputEl);
+      text2.onChange(async (value) => {
         const folder = normalizeReadingNoteFolder(value);
         if (!folder) {
-          text.inputEl.setCustomValidity("\u8BF7\u8F93\u5165 Vault \u5185\u7684\u975E\u7A7A\u6587\u4EF6\u5939\u8DEF\u5F84");
+          text2.inputEl.setCustomValidity("\u8BF7\u8F93\u5165 Vault \u5185\u7684\u975E\u7A7A\u6587\u4EF6\u5939\u8DEF\u5F84");
           return;
         }
-        text.inputEl.setCustomValidity("");
+        text2.inputEl.setCustomValidity("");
         this.plugin.settings.readingNoteFolder = folder;
         await this.plugin.saveSettings();
       });
@@ -10514,13 +10514,13 @@ var AnnotationSettingsTab = class extends import_obsidian11.PluginSettingTab {
         await this.updateEpubProfile({ customFontEnabled: value });
       });
     });
-    new import_obsidian11.Setting(containerEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text) => {
+    new import_obsidian11.Setting(containerEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text2) => {
       let latestValue = profile.customFontFamily ?? "";
-      text.setPlaceholder("Microsoft YaHei").setValue(latestValue).onChange((value) => {
+      text2.setPlaceholder("Microsoft YaHei").setValue(latestValue).onChange((value) => {
         latestValue = value;
         this.scheduleCustomFontSave(latestValue);
       });
-      text.inputEl.addEventListener("blur", () => {
+      text2.inputEl.addEventListener("blur", () => {
         this.clearCustomFontSaveTimer();
         void this.updateEpubProfile(normalizeEpubReadingProfile({
           ...this.getEpubProfile(),
@@ -10852,6 +10852,69 @@ function applyDeletion(doc, intent) {
   };
 }
 
+// src/storage/sidecarValidation.ts
+var text = (v3) => typeof v3 === "string" && v3.trim().length > 0;
+var offset = (v3) => Number.isSafeInteger(v3) && v3 >= 0;
+var page = (v3) => offset(v3) && v3 > 0;
+function requireValid(ok) {
+  if (!ok) throw new Error("\u6279\u6CE8\u6570\u636E\u7ED3\u6784\u5F02\u5E38");
+}
+function records(items, validate) {
+  if (items === void 0) return;
+  requireValid(Array.isArray(items));
+  const ids = /* @__PURE__ */ new Set();
+  for (const item of items) {
+    requireValid(text(item?.id) && !ids.has(item.id));
+    ids.add(item.id);
+    validate(item);
+  }
+}
+function validateSidecar(doc) {
+  requireValid(doc && !Array.isArray(doc) && text(doc.filePath));
+  requireValid(doc.highlights !== void 0 || doc.comments !== void 0 || doc.pdfHighlights !== void 0 || doc.epubHighlights !== void 0 || doc.pdfComments !== void 0 || doc.epubComments !== void 0 || doc.pdfProgress || doc.epubProgress || doc.bookmarks !== void 0 || doc.canvasNodes !== void 0 || doc.readingNoteBinding);
+  const markdown = ({ anchor: a3 }) => {
+    requireValid(a3 && offset(a3.startOffset) && offset(a3.endOffset) && a3.endOffset >= a3.startOffset && typeof a3.selectedText === "string" && typeof a3.prefix === "string" && typeof a3.suffix === "string");
+  };
+  const pdf = ({ anchor: a3 }) => {
+    requireValid(a3 && page(a3.pageNumber) && typeof a3.selectedText === "string" && Array.isArray(a3.rects));
+    for (const rect of a3.rects) {
+      requireValid(rect && page(rect.pageNumber) && [rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) && rect.width >= 0 && rect.height >= 0);
+    }
+    const r3 = a3.textRange;
+    if (r3 !== void 0) requireValid(r3 && [r3.beginIndex, r3.beginOffset, r3.endIndex, r3.endOffset].every(offset));
+  };
+  const epub = ({ anchor: a3 }) => requireValid(a3 && text(a3.cfiRange) && typeof a3.selectedText === "string");
+  records(doc.highlights, markdown);
+  records(doc.pdfHighlights, pdf);
+  records(doc.epubHighlights, epub);
+  records(doc.comments, (n3) => {
+    markdown(n3);
+    requireValid(typeof n3.content === "string");
+  });
+  records(doc.pdfComments, (n3) => {
+    pdf(n3);
+    requireValid(typeof n3.content === "string");
+  });
+  records(doc.epubComments, (n3) => {
+    epub(n3);
+    requireValid(typeof n3.note === "string");
+  });
+  for (const notes of [doc.comments, doc.pdfComments, doc.epubComments]) {
+    for (const n3 of notes ?? []) records(n3.replies, (r3) => requireValid(typeof r3.content === "string"));
+  }
+  records(doc.bookmarks, () => void 0);
+  if (doc.canvasNodes !== void 0) requireValid(Array.isArray(doc.canvasNodes));
+  for (const p4 of [doc.pdfProgress, doc.epubProgress]) {
+    if (p4 !== void 0) requireValid(p4 && Number.isFinite(p4.percent) && p4.percent >= 0 && p4.percent <= 1);
+  }
+  const p3 = doc.pdfProgress;
+  if (p3) requireValid(page(p3.pageNumber) && page(p3.totalPages) && p3.pageNumber <= p3.totalPages);
+  const e3 = doc.epubProgress;
+  if (e3) requireValid((e3.cfi === void 0 || typeof e3.cfi === "string") && (e3.readingTimeSeconds === void 0 || Number.isFinite(e3.readingTimeSeconds) && e3.readingTimeSeconds >= 0));
+  const b3 = doc.readingNoteBinding;
+  if (b3 !== void 0) requireValid(b3 && text(b3.notePath) && /\.md$/i.test(b3.notePath) && !/(^|[\\/])\.\.([\\/]|$)|^([\\/]|[a-z]:)/i.test(b3.notePath) && (b3.schemaVersion === void 0 || b3.schemaVersion === 1));
+}
+
 // src/storage/annotationStore.ts
 var STORE_DIR = ".obsidian-annotations";
 var INDEX_PATH = (0, import_obsidian12.normalizePath)(`${STORE_DIR}/index.json`);
@@ -10885,6 +10948,9 @@ var AnnotationStore = class {
     this.documentWrites = /* @__PURE__ */ new Map();
     this.indexWriteTail = Promise.resolve();
     this.index = EMPTY_INDEX;
+    this.indexLocked = false;
+    this.invalidPaths = /* @__PURE__ */ new Set();
+    this.skippedSources = 0;
     this.changeVersion = 0;
     this.revisions = /* @__PURE__ */ new WeakMap();
     this.annotationChangeListener = null;
@@ -10913,27 +10979,13 @@ var AnnotationStore = class {
   }
   async initialize() {
     await this.ensureStoreDir();
-    if (!await this.app.vault.adapter.exists(INDEX_PATH)) {
-      this.index = EMPTY_INDEX;
-      return;
-    }
+    this.indexLocked = false;
     try {
-      const candidate = await this.readJson(INDEX_PATH, EMPTY_INDEX);
-      if (!isAnnotationIndex(candidate)) {
-        throw new Error("Invalid annotation index shape");
-      }
-      this.index = candidate;
+      await this.enqueueIndexWrite(() => this.reconcileIndex());
     } catch (error) {
-      try {
-        await this.backupRawFile(INDEX_PATH, INDEX_BACKUP_PATH);
-        this.index = await this.rebuildIndex();
-        await this.writeIndex(this.index);
-        new import_obsidian12.Notice("\u58A8\u5149\u6279\u6CE8\u7D22\u5F15\u5DF2\u635F\u574F\uFF0C\u5DF2\u5907\u4EFD\u5E76\u4ECE sidecar \u91CD\u5EFA\u3002\n\u8BF7\u68C0\u67E5 .obsidian-annotations/index.json.bak\u3002", 8e3);
-      } catch (rebuildError) {
-        this.index = EMPTY_INDEX;
-        new import_obsidian12.Notice("\u58A8\u5149\u6279\u6CE8\u7D22\u5F15\u635F\u574F\uFF0C\u5907\u4EFD\u6216\u91CD\u5EFA\u5931\u8D25\uFF1B\u5DF2\u505C\u6B62\u7D22\u5F15\u5199\u5165\u4EE5\u4FDD\u62A4 sidecar\u3002", 1e4);
-        console.error("yh-inklight: failed to rebuild annotation index", error, rebuildError);
-      }
+      this.indexLocked = true;
+      new import_obsidian12.Notice("\u7D22\u5F15\u65E0\u6CD5\u6062\u590D\uFF0C\u5DF2\u6682\u505C\u7D22\u5F15\u5199\u5165\u3002\u8BF7\u4FDD\u7559\u6279\u6CE8\u548C\u5907\u4EFD\uFF0C\u68C0\u67E5\u6743\u9650\u540E\u91CD\u542F\u3002", 1e4);
+      console.error("yh-inklight: index recovery stopped", error);
     }
   }
   getCachedDocument(filePath) {
@@ -10947,10 +10999,11 @@ var AnnotationStore = class {
   }
   // Diagnostics deliberately bypass getDocument, which may hash an unopened book.
   async *inspectAnnotations(signal, loaded) {
-    if (signal.aborted || !await this.app.vault.adapter.exists(INDEX_PATH)) return;
-    const index = await this.readExistingJson(INDEX_PATH);
+    if (signal.aborted) return;
+    const index = await this.app.vault.adapter.exists(INDEX_PATH) ? await this.readExistingJson(INDEX_PATH) : this.index;
     if (!isAnnotationIndex(index)) throw new Error("\u7D22\u5F15\u683C\u5F0F\u5F02\u5E38");
     const paths = Object.keys(index.files);
+    for (const path of this.invalidPaths) paths.push(path);
     for (let i3 = 0; i3 < paths.length; i3++) {
       if (signal.aborted) return;
       const path = paths[i3];
@@ -10960,6 +11013,7 @@ var AnnotationStore = class {
       try {
         const raw = await this.readExistingJson(this.toSidecarPath(path));
         if (raw.filePath !== path) throw new Error("\u6765\u6E90\u4E0D\u5339\u914D");
+        validateSidecar(raw);
         const doc = this.normalizeDocument(raw, path);
         const marks = [
           ...doc.highlights,
@@ -11002,13 +11056,26 @@ var AnnotationStore = class {
   async getIndexedDocuments() {
     const documents = [];
     const filePaths = Object.keys(this.index.files).sort((left, right) => left.localeCompare(right));
+    let skipped = this.invalidPaths.size;
     for (const filePath of filePaths) {
       const file = this.app.vault.getAbstractFileByPath(filePath);
       if (!(file instanceof import_obsidian12.TFile)) {
+        skipped++;
         continue;
       }
-      documents.push(await this.getDocument(file));
+      try {
+        const document2 = await this.getFreshDocument(file);
+        if (!await this.app.vault.adapter.exists(this.toSidecarPath(filePath))) {
+          skipped++;
+          continue;
+        }
+        documents.push(document2);
+      } catch {
+        skipped++;
+      }
     }
+    this.skippedSources = skipped;
+    if (skipped || this.indexLocked) new import_obsidian12.Notice(this.indexLocked ? "\u7D22\u5F15\u4E0D\u53EF\u7528\uFF0C\u5168\u5E93\u7ED3\u679C\u53EF\u80FD\u4E0D\u5B8C\u6574\u3002" : "\u5168\u5E93\u67E5\u8BE2\u5DF2\u8DF3\u8FC7 " + skipped + " \u4E2A\u5F02\u5E38\u6216\u7F3A\u5931\u7684\u6765\u6E90\u3002");
     return documents;
   }
   async getDocument(file) {
@@ -11045,6 +11112,7 @@ var AnnotationStore = class {
       check();
       const raw = await adapter.read(path);
       const disk = JSON.parse(raw);
+      validateSidecar(disk);
       const next = applyRepair(disk, change);
       if ((await vault.read(file)).replace(/\r\n?/g, "\n") !== source) throw new Error("\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u4FDD\u5B58\u540E\u91CD\u8BD5");
       check();
@@ -11123,7 +11191,13 @@ var AnnotationStore = class {
       if (!(file instanceof import_obsidian12.TFile)) {
         continue;
       }
-      const target = this.findTargetInDocument(file.path, await this.getDocument(file), annotationId);
+      let doc;
+      try {
+        doc = await this.getFreshDocument(file);
+      } catch {
+        continue;
+      }
+      const target = this.findTargetInDocument(file.path, doc, annotationId);
       if (target) {
         results.push(target);
       }
@@ -11144,6 +11218,7 @@ var AnnotationStore = class {
         const { raw, disk } = await this.readSnapshot(file);
         if (!valid()) return null;
         const next = this.normalizeDocument(derive(disk), path);
+        validateSidecar(next);
         const content = JSON.stringify(next, null, 2);
         if (raw === null) {
           if (await adapter.exists(sidecar)) continue;
@@ -11240,14 +11315,7 @@ var AnnotationStore = class {
   }
   async indexCommittedDocument(document2, sidecar) {
     try {
-      await this.enqueueIndexWrite(async () => {
-        const nextIndex = {
-          ...this.index,
-          files: { ...this.index.files, [document2.filePath]: this.toIndexEntry(document2, sidecar) }
-        };
-        await this.writeIndex(nextIndex);
-        this.index = nextIndex;
-      });
+      await this.updateIndex(this.toIndexEntry(document2, sidecar));
     } catch (error) {
       console.error("yh-inklight: index update failed after sidecar commit", error);
       new import_obsidian12.Notice("\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u7D22\u5F15\u66F4\u65B0\u5931\u8D25\u3002\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001\u548C\u5199\u5165\u6743\u9650\u3002");
@@ -11367,6 +11435,7 @@ var AnnotationStore = class {
       const prior = same && old?.filePath === to && await adapter.exists(backup) ? JSON.parse(await adapter.read(backup)) : null;
       const resumed = prior?.filePath === from && JSON.stringify(this.normalizeDocument(prior, to), null, 2) === raw;
       if (!resumed) this.assertOwner(old, from);
+      validateSidecar(old);
       const previous = this.app.vault.getAbstractFileByPath(from);
       if (previous && previous !== file) throw new Error("\u539F\u8DEF\u5F84\u4ECD\u6709\u5176\u4ED6\u6587\u4EF6\uFF0C\u5DF2\u505C\u6B62\u8FC1\u79FB");
       const next = this.normalizeDocument(old, to);
@@ -11385,14 +11454,7 @@ var AnnotationStore = class {
         await adapter.write(target, content);
       }
       this.verifyPersistedDocument(next, await this.readExistingJson(target), target);
-      await this.enqueueIndexWrite(async () => {
-        const files = { ...this.index.files };
-        delete files[from];
-        files[to] = this.toIndexEntry(next, target);
-        const updated = { ...this.index, files };
-        await this.writeIndex(updated);
-        this.index = updated;
-      });
+      await this.updateIndex(this.toIndexEntry(next, target), from);
       this.documents.delete(this.toCacheKey(from));
       this.documents.set(this.toCacheKey(to), next);
       this.changeVersion++;
@@ -11710,27 +11772,12 @@ ${body}`;
       await this.app.vault.adapter.mkdir(normalizedPath);
     }
   }
-  async writeIndex(nextIndex = this.index) {
-    await this.ensureStoreDir();
-    await this.app.vault.adapter.write(INDEX_PATH, JSON.stringify(nextIndex, null, 2));
-  }
   verifyPersistedDocument(expected, persisted, sidecarPath) {
     this.assertOwner(persisted, expected.filePath);
+    validateSidecar(persisted);
     const normalizedPersisted = this.normalizeDocument(persisted, expected.filePath);
     if (JSON.stringify(normalizedPersisted) !== JSON.stringify(expected)) {
       throw new Error(`Persisted sidecar verification failed: ${sidecarPath}`);
-    }
-  }
-  async readJson(path, fallback) {
-    const normalizedPath = (0, import_obsidian12.normalizePath)(path);
-    if (!await this.app.vault.adapter.exists(normalizedPath)) {
-      return fallback;
-    }
-    try {
-      return JSON.parse(await this.app.vault.adapter.read(normalizedPath));
-    } catch (error) {
-      new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u65E0\u6CD5\u8BFB\u53D6 ${normalizedPath}\uFF0C\u5DF2\u505C\u6B62\u5199\u5165\u4EE5\u4FDD\u62A4\u6279\u6CE8\u6570\u636E\u3002`);
-      throw new AnnotationStoreReadError(normalizedPath, error);
     }
   }
   async readDocumentFromDisk(file) {
@@ -11747,6 +11794,7 @@ ${body}`;
       const raw = await adapter.read(sidecarPath);
       const document2 = JSON.parse(raw);
       this.assertOwner(document2, source);
+      validateSidecar(document2);
       return { raw, disk: this.normalizeDocument(document2, source) };
     } catch (error) {
       if (error instanceof AnnotationStoreReadError) throw error;
@@ -11773,31 +11821,104 @@ ${body}`;
       throw new Error("\u5907\u4EFD\u5931\u8D25\u6216\u6279\u6CE8\u5DF2\u53D8\u5316");
     }
   }
-  async backupRawFile(path, backupPath) {
-    const raw = await this.app.vault.adapter.read((0, import_obsidian12.normalizePath)(path));
-    await this.app.vault.adapter.write((0, import_obsidian12.normalizePath)(backupPath), raw);
+  async indexRaw() {
+    const adapter = this.app.vault.adapter;
+    return await adapter.exists(INDEX_PATH) ? adapter.read(INDEX_PATH) : null;
   }
-  async rebuildIndex() {
-    const listing = await this.app.vault.adapter.list(STORE_DIR);
-    const files = {};
-    const sidecarPaths = listing.files.map((path) => (0, import_obsidian12.normalizePath)(path)).filter((path) => path.endsWith(".json") && path !== INDEX_PATH && path !== INDEX_BACKUP_PATH && !path.endsWith(".bak"));
-    for (const sidecarPath of sidecarPaths) {
-      try {
-        const document2 = await this.readJson(sidecarPath, null);
-        if (!document2 || typeof document2 !== "object" || !document2.filePath) {
+  parseIndex(raw) {
+    if (raw === null) return EMPTY_INDEX;
+    try {
+      const value = JSON.parse(raw);
+      return isAnnotationIndex(value) && !Array.isArray(value.files) && Object.entries(value.files).every(([path, entry]) => entry?.filePath === path && entry.sidecarPath === this.toSidecarPath(path) && [entry.highlightCount, entry.commentCount, entry.epubHighlightCount, entry.epubCommentCount, entry.bookmarkCount].every((count) => Number.isSafeInteger(count) && count >= 0)) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  async reconcileIndex() {
+    const adapter = this.app.vault.adapter;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const raw = await this.indexRaw();
+      const known = this.parseIndex(raw);
+      const paths = (await adapter.list(STORE_DIR)).files.map((path) => (0, import_obsidian12.normalizePath)(path)).filter((path) => path.endsWith(".json") && path !== INDEX_PATH && !/(?:\.bak|\.tmp|\.conflict|\.sync-conflict[^/]*)\.json$/i.test(path));
+      if (!known && raw !== null) {
+        if (!await adapter.exists(INDEX_BACKUP_PATH)) {
+          await adapter.write(INDEX_BACKUP_PATH, raw);
+          if (await adapter.read(INDEX_BACKUP_PATH) !== raw) throw new Error("\u7D22\u5F15\u5907\u4EFD\u5931\u8D25");
+        } else if (await adapter.read(INDEX_BACKUP_PATH) !== raw) {
+          const copy = INDEX_BACKUP_PATH + "." + Date.now();
+          await adapter.write(copy, raw);
+          if (await adapter.read(copy) !== raw) throw new Error("\u7D22\u5F15\u5907\u4EFD\u5931\u8D25");
+        }
+      }
+      const byPath = new Map(Object.values(known?.files ?? {}).map((entry) => [entry.sidecarPath, entry]));
+      const files = /* @__PURE__ */ Object.create(null);
+      this.invalidPaths.clear();
+      for (let i3 = 0; i3 < paths.length; i3++) {
+        if (i3 && i3 % 32 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+        const path = paths[i3];
+        const existing = byPath.get(path);
+        if (existing) {
+          files[existing.filePath] = existing;
           continue;
         }
-        const normalized = this.normalizeDocument(document2, document2.filePath);
-        const sourceFile = this.app.vault.getAbstractFileByPath(normalized.filePath);
-        if (sourceFile instanceof import_obsidian12.TFile) {
-          files[normalized.filePath] = this.toIndexEntry(normalized, sidecarPath);
+        const content = await adapter.read(path);
+        try {
+          const doc = JSON.parse(content);
+          validateSidecar(doc);
+          if (this.toSidecarPath(doc.filePath) !== path) throw new Error("\u6765\u6E90\u4E0D\u5339\u914D");
+          files[doc.filePath] = this.toIndexEntry(this.normalizeDocument(doc, doc.filePath), path);
+        } catch {
+          this.invalidPaths.add(path);
         }
-      } catch (error) {
-        new import_obsidian12.Notice(`\u58A8\u5149\u6279\u6CE8\u8DF3\u8FC7\u635F\u574F sidecar\uFF1A${sidecarPath}`);
-        console.warn("yh-inklight: skipped invalid sidecar while rebuilding index", sidecarPath, error);
+      }
+      const next = { ...known ?? EMPTY_INDEX, files };
+      if (known && Object.keys(files).length === byPath.size && Object.values(files).every((e3) => byPath.get(e3.sidecarPath) === e3)) {
+        this.index = next;
+        return;
+      }
+      if (!Object.keys(files).length && this.invalidPaths.size) throw new Error("\u6CA1\u6709\u53EF\u6838\u5B9E\u7684\u6279\u6CE8\u6587\u4EF6");
+      if (await this.replaceIndex(raw, next)) {
+        if (!known) new import_obsidian12.Notice("\u58A8\u5149\u6279\u6CE8\u7D22\u5F15\u5DF2\u5907\u4EFD\u5E76\u91CD\u5EFA\u3002");
+        return;
       }
     }
-    return { version: EMPTY_INDEX.version, files };
+    throw new Error("\u7D22\u5F15\u6301\u7EED\u53D8\u5316");
+  }
+  async replaceIndex(raw, next) {
+    if (this.indexLocked) throw new Error("\u7D22\u5F15\u5DF2\u6682\u505C\u5199\u5165");
+    const content = JSON.stringify(next, null, 2);
+    const adapter = this.app.vault.adapter;
+    if (raw === null) {
+      if (await adapter.exists(INDEX_PATH)) return false;
+      await adapter.write(INDEX_PATH, content);
+    } else {
+      const stale = new Error("\u7D22\u5F15\u5DF2\u53D8\u5316");
+      try {
+        await adapter.process(INDEX_PATH, (latest) => {
+          if (latest !== raw) throw stale;
+          return content;
+        });
+      } catch (error) {
+        if (error === stale) return false;
+        throw error;
+      }
+    }
+    if (await this.indexRaw() !== content) return false;
+    this.index = next;
+    return true;
+  }
+  async updateIndex(entry, remove) {
+    await this.enqueueIndexWrite(async () => {
+      for (let i3 = 0; i3 < 3; i3++) {
+        const raw = await this.indexRaw();
+        const current = this.parseIndex(raw);
+        if (!current) throw new Error("\u7D22\u5F15\u635F\u574F\uFF0C\u8BF7\u91CD\u542F\u540E\u6838\u5BF9");
+        const files = { ...raw === null ? this.index.files : current.files, [entry.filePath]: entry };
+        if (remove && remove !== entry.filePath) delete files[remove];
+        if (await this.replaceIndex(raw, { ...current, files })) return;
+      }
+      throw new Error("\u7D22\u5F15\u6301\u7EED\u53D8\u5316");
+    });
   }
   async readExistingJson(path) {
     const normalizedPath = (0, import_obsidian12.normalizePath)(path);
@@ -12319,7 +12440,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     const cards = this.filterCards(rawCards);
     const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
     const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
-    const scopeLabel = this.annotationScope === "all" ? `${documents.length} \u4E2A\u6587\u4EF6` : "\u5F53\u524D\u6587\u4EF6";
+    const scopeLabel = this.annotationScope === "all" ? `${documents.length} \u4E2A\u6587\u4EF6${this.plugin.store.skippedSources ? ` \xB7 \u8DF3\u8FC7 ${this.plugin.store.skippedSources}` : ""}` : "\u5F53\u524D\u6587\u4EF6";
     container.createDiv({ cls: "yh-ov-count", text: `${scopeLabel} \xB7 ${highlightCount} \u9AD8\u4EAE \xB7 ${noteCount} \u7B14\u8BB0 \xB7 ${this.chapter ? "\u7AE0\u8282\u5185 " : "\u7B5B\u9009 "}${cards.length}` });
     const list = container.createDiv({ cls: "yh-ov-list" });
     this.renderPage(list, cards);
@@ -12361,7 +12482,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     if (countEl) {
       const highlightCount = rawCards.filter((card) => card.kind === "highlight" && !card.orphaned).length;
       const noteCount = rawCards.filter((card) => card.note && !card.orphaned).length;
-      const scopeLabel = this.annotationScope === "all" ? `${documents.length} \u4E2A\u6587\u4EF6` : "\u5F53\u524D\u6587\u4EF6";
+      const scopeLabel = this.annotationScope === "all" ? `${documents.length} \u4E2A\u6587\u4EF6${this.plugin.store.skippedSources ? ` \xB7 \u8DF3\u8FC7 ${this.plugin.store.skippedSources}` : ""}` : "\u5F53\u524D\u6587\u4EF6";
       countEl.textContent = `${scopeLabel} \xB7 ${highlightCount} \u9AD8\u4EAE \xB7 ${noteCount} \u7B14\u8BB0 \xB7 ${this.chapter ? "\u7AE0\u8282\u5185 " : "\u7B5B\u9009 "}${cards.length}`;
     }
   }
@@ -12715,7 +12836,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     const signature = JSON.stringify(options);
     if (select.dataset.options !== signature) {
       select.empty();
-      for (const [value, text] of options) select.createEl("option", { value, text });
+      for (const [value, text2] of options) select.createEl("option", { value, text: text2 });
       select.dataset.options = signature;
     }
     select.value = this.chapter;
@@ -13203,7 +13324,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     };
     return labels[this.exportFormat];
   }
-  async jumpTo(file, offset, pageNumber, mode = "md", cfiRange) {
+  async jumpTo(file, offset2, pageNumber, mode = "md", cfiRange) {
     const leaf = this.app.workspace.getLeaf(false);
     await leaf.openFile(file);
     if (import_obsidian14.Platform.isMobile) this.app.workspace.rightSplit.collapse();
@@ -13221,7 +13342,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     if (!view) {
       return;
     }
-    const pos = view.editor.offsetToPos(offset);
+    const pos = view.editor.offsetToPos(offset2);
     view.editor.setCursor(pos);
     view.editor.scrollIntoView({ from: pos, to: pos }, true);
     view.containerEl.addClass("yh-flash-target");
@@ -13231,8 +13352,8 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
 function isCodeAnchor(anchor) {
   return "isCode" in anchor && Boolean(anchor.isCode);
 }
-function isCodeLikeText(text) {
-  return /^[ \t]{2,}/m.test(text) || /\n[ \t]{2,}\S/.test(text);
+function isCodeLikeText(text2) {
+  return /^[ \t]{2,}/m.test(text2) || /\n[ \t]{2,}\S/.test(text2);
 }
 
 // src/epub/ReaderTools.ts
@@ -14054,8 +14175,8 @@ function attachFoliateTransformPipeline(book) {
 async function openBookFromBuffer(view, buffer, filename) {
   const isTxt = /\.txt$/i.test(filename);
   if (isTxt) {
-    const text = new TextDecoder().decode(buffer);
-    const html = buildTxtHtml(filename, text);
+    const text2 = new TextDecoder().decode(buffer);
+    const html = buildTxtHtml(filename, text2);
     const parser2 = new DOMParser();
     const sectionId = "txt-section-1.xhtml";
     const blobUrl = URL.createObjectURL(new Blob([html], { type: "application/xhtml+xml" }));
@@ -14065,7 +14186,7 @@ async function openBookFromBuffer(view, buffer, filename) {
         id: sectionId,
         cfi: "epubcfi(/6/2)",
         linear: "yes",
-        size: text.length,
+        size: text2.length,
         // ⚠️ load() 必须返回 URL（blob/data），foliate 直接 iframe.src = src；返回 HTML 字符串会导致空白
         load: () => blobUrl,
         createDocument: () => createDoc(),
@@ -14102,9 +14223,9 @@ async function openBookFromBuffer(view, buffer, filename) {
   }
   await view.open(book);
 }
-function buildTxtHtml(filename, text) {
+function buildTxtHtml(filename, text2) {
   const title = filename.replace(/\.txt$/i, "");
-  const paragraphs = text.replace(/\r\n?/g, "\n").split(/\n{2,}/).map((block) => block.replace(/\s+$/g, "").trim()).filter(Boolean);
+  const paragraphs = text2.replace(/\r\n?/g, "\n").split(/\n{2,}/).map((block) => block.replace(/\s+$/g, "").trim()).filter(Boolean);
   const body = paragraphs.map((p3) => `<p>${escapeHtml(p3).replace(/\n/g, "<br />")}</p>`).join("\n");
   return `<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /><title>${escapeHtml(title)}</title><style>body{margin:0;padding:1em 1.5em;font-family:inherit;font-size:1em;line-height:1.8;word-break:break-word;overflow-wrap:anywhere;}p{margin:0 0 0.95em;text-indent:2em;white-space:pre-wrap;}</style></head><body>${body}</body></html>`;
 }
@@ -14387,10 +14508,10 @@ function normalizeEpubSearchResult(raw, label = "") {
   };
 }
 var pending = /* @__PURE__ */ new WeakMap();
-function snippet(text, query) {
-  const pos = Math.max(0, text.toLowerCase().indexOf(query.toLowerCase()));
-  const start = Math.max(0, Math.min(pos - 48, text.length - 120));
-  return (start ? "\u2026" : "") + text.slice(start, start + 120) + (start + 120 < text.length ? "\u2026" : "");
+function snippet(text2, query) {
+  const pos = Math.max(0, text2.toLowerCase().indexOf(query.toLowerCase()));
+  const start = Math.max(0, Math.min(pos - 48, text2.length - 120));
+  return (start ? "\u2026" : "") + text2.slice(start, start + 120) + (start + 120 < text2.length ? "\u2026" : "");
 }
 var EpubSearchController = class {
   constructor(containerEl, host) {
@@ -14490,9 +14611,9 @@ var EpubSearchController = class {
     if (!view.search) {
       let found = false;
       for (const { doc } of this.host.getSearchContents()) {
-        const text = doc?.body?.innerText ?? "";
-        if (text.toLowerCase().includes(query.toLowerCase())) {
-          this.results.createDiv({ text: snippet(text, query) });
+        const text2 = doc?.body?.innerText ?? "";
+        if (text2.toLowerCase().includes(query.toLowerCase())) {
+          this.results.createDiv({ text: snippet(text2, query) });
           found = true;
         }
       }
@@ -14587,8 +14708,8 @@ var EpubSelectionController = class {
       return false;
     }
     const range = selection.getRangeAt(0);
-    const text = selection.toString().trim();
-    if (!text) {
+    const text2 = selection.toString().trim();
+    if (!text2) {
       return false;
     }
     let cfiRange = "";
@@ -14604,7 +14725,7 @@ var EpubSelectionController = class {
     if (!rect) {
       return false;
     }
-    this.host.onSelection({ doc, range: range.cloneRange(), text, cfiRange, rect });
+    this.host.onSelection({ doc, range: range.cloneRange(), text: text2, cfiRange, rect });
     return true;
   }
   createViewportRect(doc, range) {
@@ -14778,9 +14899,9 @@ var EpubReadingSettingsModal = class extends import_obsidian19.Modal {
         this.update({ customFontEnabled: value });
       });
     });
-    new import_obsidian19.Setting(contentEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u5B57\u4F53\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text) => {
-      text.setPlaceholder("Microsoft YaHei").setValue(this.draft.customFontFamily ?? "").onChange((value) => this.update({ customFontFamily: value }));
-      text.inputEl.addEventListener("blur", () => this.commitCustomFontFamily());
+    new import_obsidian19.Setting(contentEl).setName("\u672C\u673A\u5B57\u4F53\u540D\u79F0").setDesc("\u4F8B\u5982 Microsoft YaHei\u3001LXGW WenKai\uFF1B\u53EA\u586B\u5199\u4E00\u4E2A\u5B57\u4F53\u540D\u79F0\uFF0C\u6700\u591A 128 \u4E2A\u5B57\u7B26\u3002").addText((text2) => {
+      text2.setPlaceholder("Microsoft YaHei").setValue(this.draft.customFontFamily ?? "").onChange((value) => this.update({ customFontFamily: value }));
+      text2.inputEl.addEventListener("blur", () => this.commitCustomFontFamily());
     });
     new import_obsidian19.Setting(contentEl).setName("\u5B57\u53F7").setDesc(`${this.draft.fontSize}px`).addSlider((slider) => {
       slider.setLimits(12, 28, 1).setValue(this.draft.fontSize).setDynamicTooltip().onChange((value) => {
@@ -14853,8 +14974,8 @@ function coverCacheKey(vaultKey, path) {
 function coverIsUsable(record, sourceMtime) {
   return record.sourceMtime === sourceMtime && SAFE_IMAGE_MIMES.has(record.mime) && record.blob instanceof Blob && record.byteSize === record.blob.size && record.byteSize > 0 && record.byteSize <= MAX_BYTES;
 }
-function coverEvictions(records) {
-  const ordered = [...records].sort((a3, b3) => a3.lastAccess - b3.lastAccess || a3.key.localeCompare(b3.key));
+function coverEvictions(records2) {
+  const ordered = [...records2].sort((a3, b3) => a3.lastAccess - b3.lastAccess || a3.key.localeCompare(b3.key));
   const evicted = [];
   let bytes = ordered.reduce((total, record) => total + record.byteSize, 0);
   while (ordered.length > MAX_COVERS || bytes > MAX_BYTES) {
@@ -15599,7 +15720,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * @param text - 选中的文本内容
    * @param cfiRange - 选区的 CFI 范围
    */
-  showContextMenu(left, top, text, cfiRange) {
+  showContextMenu(left, top, text2, cfiRange) {
     this.dismissContextMenu();
     const menu = document.body.createDiv({ cls: "yh-epub-context-menu" });
     menu.toggleClass("yh-epub-eink-context", this.currentEinkMode);
@@ -15615,7 +15736,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
       });
       dot.style.background = EPUB_COLOR_MAP[color];
       dot.addEventListener("click", () => {
-        void this.createHighlight(color, cfiRange, text);
+        void this.createHighlight(color, cfiRange, text2);
         this.dismissContextMenu();
       });
     }
@@ -15631,8 +15752,8 @@ var EpubReaderView = class extends import_obsidian20.FileView {
         run();
       };
     };
-    action("\u6DFB\u52A0\u6279\u6CE8", "message-square", () => void this.openNoteModal(cfiRange, text));
-    action("\u590D\u5236", "copy", () => void navigator.clipboard.writeText(text).then(
+    action("\u6DFB\u52A0\u6279\u6CE8", "message-square", () => void this.openNoteModal(cfiRange, text2));
+    action("\u590D\u5236", "copy", () => void navigator.clipboard.writeText(text2).then(
       () => new import_obsidian20.Notice("\u5DF2\u590D\u5236"),
       () => new import_obsidian20.Notice("\u590D\u5236\u5931\u8D25")
     ));
@@ -15682,7 +15803,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * @param cfiRange - CFI 范围
    * @param text - 选中的文本
    */
-  async createHighlight(color, cfiRange, text) {
+  async createHighlight(color, cfiRange, text2) {
     if (!this.file || !this.foliateView) {
       return;
     }
@@ -15695,7 +15816,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
       type: "epub-highlight",
       color,
       style: style2,
-      anchor: { cfiRange, chapter, selectedText: text },
+      anchor: { cfiRange, chapter, selectedText: text2 },
       createdAt: now
     };
     try {
@@ -15714,14 +15835,14 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * @param cfiRange - CFI 范围
    * @param text - 选中的文本
    */
-  openNoteModal(cfiRange, text) {
+  openNoteModal(cfiRange, text2) {
     if (!this.file || !this.foliateView) {
       return;
     }
     const chapter = this.currentChapter;
     new EpubNoteModal(
       this.app,
-      text,
+      text2,
       this.pluginSettings.annotationTags,
       {
         color: this.pluginSettings.defaultHighlightColor,
@@ -15737,7 +15858,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
           type: "epub-comment",
           color: result.color,
           style: result.style,
-          anchor: { cfiRange, chapter, selectedText: text },
+          anchor: { cfiRange, chapter, selectedText: text2 },
           note: result.note.trim(),
           tagId: result.tagId,
           tagLabelSnapshot: result.tagLabelSnapshot,
@@ -15873,9 +15994,9 @@ var EpubReaderView = class extends import_obsidian20.FileView {
   updateProgressBar(percent) {
     const width = Math.round(percent * 100) + "%";
     const remaining = this.formatRemainingTime();
-    const text = remaining ? width + "  \xB7  " + remaining : width;
+    const text2 = remaining ? width + "  \xB7  " + remaining : width;
     if (this.progressFill.style.width !== width) this.progressFill.style.width = width;
-    if (this.progressText.textContent !== text) this.progressText.setText(text);
+    if (this.progressText.textContent !== text2) this.progressText.setText(text2);
   }
   /**
    * 格式化剩余阅读时间文本。
@@ -16680,7 +16801,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
   }
   createSelect(parent, label, options, onChange) {
     const select = parent.createEl("select", { cls: "bookshelf-select", attr: { "aria-label": label, title: label } });
-    for (const [value, text] of options) select.createEl("option", { value, text });
+    for (const [value, text2] of options) select.createEl("option", { value, text: text2 });
     select.addEventListener("change", () => onChange(select.value));
     return select;
   }
@@ -16716,12 +16837,12 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     }
     const list = this.resultsEl.createDiv({ cls: "bookshelf-list" });
     list.toggleClass("bookshelf-grid", this.viewMode === "grid");
-    let offset = 0;
+    let offset2 = 0;
     const more = this.resultsEl.createEl("button", { cls: "bookshelf-more", text: "\u52A0\u8F7D\u66F4\u591A" });
     const append = () => {
       if (coverGeneration !== this.coverGeneration) return;
       const coverSlots = [];
-      for (const item of selected.slice(offset, offset + 40)) {
+      for (const item of selected.slice(offset2, offset2 + 40)) {
         const file = files.get(item.path);
         if (!file) continue;
         const row = list.createDiv({ cls: "bookshelf-item", attr: { role: "button", tabindex: "0" } });
@@ -16761,15 +16882,15 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
         });
       }
       if (coverSlots.length > 0) void this.loadCovers(coverSlots, coverGeneration);
-      offset += 40;
-      if (offset >= selected.length) {
+      offset2 += 40;
+      if (offset2 >= selected.length) {
         more.remove();
         this.observer?.disconnect();
       }
     };
     more.onclick = append;
     append();
-    if (offset < selected.length && typeof IntersectionObserver !== "undefined") {
+    if (offset2 < selected.length && typeof IntersectionObserver !== "undefined") {
       this.observer = new IntersectionObserver((entries) => {
         if (entries.some((e3) => e3.isIntersecting)) append();
       }, { rootMargin: "320px" });
@@ -16849,8 +16970,8 @@ function isExportedAnnotationPath(sourcePath) {
 function wireBackLinks(el, sourcePath, goto, resolveAnn, app) {
   el.querySelectorAll("a").forEach((node) => {
     const anchor = node;
-    const text = anchor.textContent?.trim();
-    if (text !== "Back to source" && text !== "\u56DE\u5230\u539F\u6587") {
+    const text2 = anchor.textContent?.trim();
+    if (text2 !== "Back to source" && text2 !== "\u56DE\u5230\u539F\u6587") {
       return;
     }
     wireGotoAnchor(anchor, sourcePath, goto, resolveAnn, app);
@@ -18137,9 +18258,9 @@ ${lines.slice(0, 8).join("\n")}`);
     return false;
   }
   copySelection() {
-    const text = window.getSelection()?.toString() || this.activeEditor()?.editor.getSelection() || "";
-    if (text) {
-      navigator.clipboard.writeText(text);
+    const text2 = window.getSelection()?.toString() || this.activeEditor()?.editor.getSelection() || "";
+    if (text2) {
+      navigator.clipboard.writeText(text2);
       new import_obsidian25.Notice("Copied selection");
     }
   }
