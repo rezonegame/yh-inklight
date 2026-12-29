@@ -2,7 +2,7 @@
 
 yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, and EPUB. Highlights, notes, and tags are stored separately from source files. Requires Obsidian 1.7.2 or later.
 
-**0.24.17**：批注菜单明确标出删除范围。高亮和明确关联的一条批注可一次删除，位置相同的两条记录不会被默认连删。
+**0.24.26**：补齐缺失的批注索引，长文定位有歧义时保留旧摘录，减少大书库读取与后台刷新。
 
 点击左侧荧光笔图标打开墨光批注，点击书本图标打开阅读资料库。
 
@@ -129,6 +129,15 @@ yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, a
 ---
 
 ## 📋 版本历史
+
+### v0.24.26
+
+- 存储：按有效 sidecar 恢复索引，合并其他来源的并发更新；遇到异常结构停止覆盖，全库查询提示跳过数量。
+- Markdown：编辑时沿用高亮位置，长文重定位分片执行。重复原文无法确定位置时保留原摘录，可手动修复；没有 Markdown 批注的文档不再因输入产生额外批注写入。
+- 阅读：PDF 仅测量可见区附近页面，进度回写和恢复核对原查看器；电子书只累计前台聚焦阅读时间，保存进度不再额外读取整本书。
+- 资料库：复用可再生摘要，阅读笔记按绑定核对；限制非活跃文档与封面缓存，按来源刷新，减少无关重绘和关闭后的资源占用。
+
+从 Obsidian 设置 → 第三方插件 → 检查更新。建议先备份 `.obsidian-annotations`，首次启动补齐旧索引摘要可能稍慢。若出现跳过提示，请保留对应 JSON 和备份，不要删除原件。最低版本仍为 Obsidian 1.7.2。本次从 0.24.17 统一更新，0.24.18 至 0.24.25 为内部验证提交。
 
 ### v0.24.17
 

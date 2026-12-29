@@ -4,7 +4,7 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.17**: The annotation menu shows exactly what will be deleted. A highlight and its explicitly linked note can now be removed in one save.
+**0.24.26**: Recover missing annotation indexes, keep ambiguous highlights attached to their original quotes for repair, and reduce background work in large libraries.
 
 Use the highlighter and books icons in the left ribbon to open annotations and the reading library.
 
@@ -61,6 +61,15 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.26
+
+- Rebuild missing index entries from valid sidecars, skip damaged sources, and merge concurrent index changes. Invalid annotations are not silently replaced with empty records.
+- Keep original quotes when Markdown text is ambiguous. Map highlights while typing, limit relocation work, and avoid extra writes for notes without Markdown annotations.
+- Preserve concurrent edits when saving progress. Limit PDF measurements to the visible area and bind pending progress to its own viewer. Count ebook time in the focused reading session and avoid rereading a whole book for progress.
+- Reuse derived library summaries and update only affected views. Limit retained documents and cover data, and release resources when closing a view.
+
+Update through Community plugins. Back up `.obsidian-annotations` first. The first open can take longer while older indexes gain summaries. If a source is skipped, keep both its JSON and backup for inspection. The plugin ID and minimum Obsidian version (1.7.2) are unchanged.
 
 ### 0.24.17
 
