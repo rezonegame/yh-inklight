@@ -4,7 +4,7 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.16**: PDF highlights and notes now use only the selection in the originating PDF tab. If the source changes, you can copy the draft before reselecting.
+**0.24.17**: The annotation menu shows exactly what will be deleted. A highlight and its explicitly linked note can now be removed in one save.
 
 Use the highlighter and books icons in the left ribbon to open annotations and the reading library.
 
@@ -61,6 +61,12 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.17
+
+- Removing an explicitly linked pair now saves once, with both original records in the backup. A shared quote, page or EPUB location alone never authorizes deleting both. When several notes reference one highlight, select an individual note.
+- If a record changes, refresh and review the card. If a write cannot be confirmed, keep the sidecar and its `.bak` together. Do not repeat the deletion. Refresh annotations after checking sync; writes stay paused until the original or intended result can be verified against the backup. Recovery uses local verification fingerprints, not a second copy of your excerpts.
+- Update via Community plugins. No data migration or change to the minimum Obsidian version.
 
 ### 0.24.16
 

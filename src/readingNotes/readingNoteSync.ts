@@ -1,6 +1,6 @@
 /**
  * [INPUT]: sidecar 成功变更通知、显式阅读笔记绑定与 Vault.process
- * [OUTPUT]: 防抖、按笔记路径串行并校验 frontmatter 来源的受管区同步；失败仅提示，不回滚批注
+ * [OUTPUT]: 防抖、按笔记路径串行并校验 frontmatter 来源的受管区同步；暴露正在投影的目标路径，失败仅提示，不回滚批注
  * [POS]: readingNotes 编排层，不改变 source 文件或 sidecar 事实源
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -25,6 +25,10 @@ export class ReadingNoteSync {
     private readonly getFolder: () => string,
     private readonly getTags: () => AnnotationTagDefinition[],
   ) {}
+
+  isProjecting(note: TFile): boolean {
+    return this.noteQueues.has(note.path);
+  }
 
   schedule(file: TFile, delay = 300): void {
     if (this.disposed || !isReadingNoteSource(file)) return;

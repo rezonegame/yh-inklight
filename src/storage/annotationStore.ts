@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
- * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、修订校验、冲突重试、改名保护、索引、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
+ * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、修订校验、冲突重试、关联删除与写后核对、改名保护、索引、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
  * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据，PDF 新增写入前复查选区来源
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -13,6 +13,7 @@ import { AnnotationTagDefinition, resolveAnnotationTag } from "../tags/tagDomain
 import { AnchorChange, applyRepair } from "./anchorRepair";
 import { relocateDocumentAnchors } from "../anchor/textAnchor";
 import { anchorPatches, AnnotationConflict, mergeAnnotationDocuments, mergeEdit } from "./documentMerge";
+import { applyDeletion, DeletionIntent, singleDeletion } from "./annotationDeletion";
 import { normalizeExportFolder } from "./exportDestination";
 import {
   AnnotationIndex,
@@ -84,7 +85,11 @@ export class AnnotationStoreWriteError extends Error {
   }
 }
 
+interface PendingDelete { source: string; before: string; after: string }
+
 export class AnnotationStore {
+  private static readonly recoveryKey = "yh-inklight:pending-deletions";
+  private readonly unverified = new Map<string, PendingDelete>();
   private readonly documents = new Map<string, FileAnnotationDocument>();
   private readonly documentWrites = new Map<string, Promise<unknown>>();
   private indexWriteTail: Promise<unknown> = Promise.resolve();
@@ -96,7 +101,23 @@ export class AnnotationStore {
   constructor(
     private readonly app: App,
     private readonly getAnnotationTags: () => AnnotationTagDefinition[] = () => [],
-  ) {}
+  ) {
+    try {
+      const saved: unknown = app.loadLocalStorage?.(AnnotationStore.recoveryKey);
+      if (Array.isArray(saved)) {
+        for (const item of saved) {
+          if (!Array.isArray(item) || typeof item[0] !== "string") continue;
+          const pending = item[1] as Partial<PendingDelete> | null;
+          if (typeof pending?.source === "string" && typeof pending.before === "string" && typeof pending.after === "string") {
+            const { source, before, after } = pending;
+            this.unverified.set(item[0], { source, before, after });
+          }
+        }
+      }
+    } catch {
+      new Notice("本机核对记录不可用，如有未确认的删除请先核对备份。");
+    }
+  }
 
   get version(): number {
     return this.changeVersion;
@@ -204,7 +225,9 @@ export class AnnotationStore {
 
   async getDocument(file: TFile): Promise<FileAnnotationDocument> {
     const filePath = this.normalizeVaultPath(file.path);
-    await this.documentWrites.get(this.toSidecarPath(filePath));
+    const sidecar = this.toSidecarPath(filePath);
+    await this.documentWrites.get(sidecar);
+    if (this.unverified.has(sidecar)) await this.enqueueDocument(filePath, () => this.checkDelete(sidecar), filePath, true);
     if (file.path !== filePath) return this.getDocument(file);
     const cacheKey = this.toCacheKey(filePath);
     const cached = this.documents.get(cacheKey);
@@ -335,12 +358,14 @@ export class AnnotationStore {
     file: TFile,
     derive: (disk: FileAnnotationDocument) => FileAnnotationDocument,
     valid: () => boolean,
+    deleting = false,
   ): Promise<FileAnnotationDocument | null> {
     const path = file.path;
     const key = this.toCacheKey(path);
     const adapter = this.app.vault.adapter;
     const sidecar = this.toSidecarPath(path);
     const changed = new Error("写入期间批注已变化");
+    let submitted: { before: string; after: string } | undefined;
     try {
       await this.ensureStoreDir();
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -360,37 +385,88 @@ export class AnnotationStore {
           try {
             await adapter.process(sidecar, latest => {
               if (!valid() || latest !== raw) throw changed;
+              if (deleting) submitted = { before: raw, after: content };
               return content;
             });
           } catch (error) {
-            if (error === changed) continue;
+            if (error === changed && !submitted) continue;
             throw error;
           }
         }
         this.verifyPersistedDocument(next, await this.readExistingJson<FileAnnotationDocument>(sidecar), sidecar);
-        this.documents.set(key, next);
-        this.changeVersion++;
-        await this.indexCommittedDocument(next, sidecar);
-        if (this.annotationChangeListener && readingAnnotationsChanged(disk, next)) {
-          try {
-            this.annotationChangeListener(file);
-          } catch (error) {
-            console.error("yh-inklight: failed to schedule reading note sync", error);
-          }
-        }
+        submitted = undefined;
+        await this.publishDocument(file, disk, next, sidecar);
         return next;
       }
       if (!valid()) return null;
       throw changed;
     } catch (error) {
       this.documents.delete(key);
+      if (submitted) {
+        const pending = { source: path, before: await this.hashString(submitted.before), after: await this.hashString(submitted.after) };
+        this.unverified.set(sidecar, pending);
+        new Notice("删除结果待核对，请勿重复删除。请保留 .bak，检查同步后刷新批注。", 8000);
+        this.persistPendingDeletes();
+        throw new AnnotationStoreWriteError(sidecar, error);
+      }
       if (error instanceof AnnotationStoreReadError) throw error;
       if (error instanceof AnnotationConflict || error === changed) {
         new Notice("批注存在并发更改，已停止写入。请保留本地内容，重新打开并核对后重试。");
         throw error;
       }
-      new Notice(`无法确认批注已保存，请检查写入权限或同步状态：${sidecar}`);
+      new Notice(deleting ? "删除未写入，请检查备份及写入权限。" : `无法确认批注已保存，请检查写入权限或同步状态：${sidecar}`);
       throw new AnnotationStoreWriteError(sidecar, error);
+    }
+  }
+
+  // A failed process/readback can still mean the replacement reached disk.
+  // Persist only fingerprints, not excerpts. Never replay an uncertain delete.
+  private persistPendingDeletes(): void {
+    try {
+      this.app.saveLocalStorage?.(AnnotationStore.recoveryKey, this.unverified.size ? Array.from(this.unverified) : null);
+    } catch {
+      new Notice("本机无法记录核对状态，请保留批注和备份，在退出前完成核对。");
+    }
+  }
+
+  private async checkDelete(sidecar: string): Promise<void> {
+    const pending = this.unverified.get(sidecar);
+    if (!pending) return;
+    try {
+      const adapter = this.app.vault.adapter;
+      const raw = await adapter.read(sidecar);
+      const backup = await adapter.read(this.toBackupPath(sidecar));
+      const file = this.app.vault.getAbstractFileByPath(pending.source);
+      if (!(file instanceof TFile) || this.toSidecarPath(file.path) !== sidecar ||
+          await this.hashString(backup) !== pending.before) throw new Error("来源或备份变化");
+      const before = JSON.parse(backup) as FileAnnotationDocument;
+      this.assertOwner(before, file.path);
+      if (raw !== backup) {
+        if (await this.hashString(raw) !== pending.after) throw new Error("删除结果不匹配");
+        const after = JSON.parse(raw) as FileAnnotationDocument;
+        this.assertOwner(after, file.path);
+        await this.publishDocument(file, before, after, sidecar);
+      }
+      this.unverified.delete(sidecar);
+      this.persistPendingDeletes();
+      new Notice(raw === backup ? "已核对：删除未写入，请刷新后重试。" : "已核对：删除已写入，无需重复删除。");
+    } catch (error) {
+      new Notice("删除结果仍待核对，已暂停该文件的写入。请保留批注文件与 .bak 并检查同步状态。");
+      throw new AnnotationStoreWriteError(sidecar, error);
+    }
+  }
+
+  private async publishDocument(file: TFile, disk: FileAnnotationDocument, next: FileAnnotationDocument, sidecar: string): Promise<void> {
+    this.documents.set(this.toCacheKey(next.filePath), next);
+    this.changeVersion++;
+    await this.indexCommittedDocument(next, sidecar);
+    if (this.annotationChangeListener && readingAnnotationsChanged(disk, next)) {
+      try {
+        this.annotationChangeListener(file);
+      } catch (error) {
+        console.error("yh-inklight: failed to schedule reading note sync", error);
+        new Notice("批注已保存，但阅读笔记同步调度失败。");
+      }
     }
   }
 
@@ -509,16 +585,25 @@ export class AnnotationStore {
   }
 
   async removeAnnotation(file: TFile, annotationId: string): Promise<FileAnnotationDocument> {
-    return this.mutateDocument(file, (document) => ({
-      ...document,
-      highlights: document.highlights.filter((item) => item.id !== annotationId),
-      comments: document.comments.filter((item) => item.id !== annotationId),
-      pdfHighlights: document.pdfHighlights.filter((item) => item.id !== annotationId),
-      pdfComments: document.pdfComments.filter((item) => item.id !== annotationId),
-      epubHighlights: document.epubHighlights.filter((item) => item.id !== annotationId),
-      epubComments: document.epubComments.filter((item) => item.id !== annotationId),
-      lastModified: new Date().toISOString(),
-    }));
+    const path = file.path;
+    const snapshot = this.getCachedDocument(path) ?? await this.getDocument(file);
+    if (snapshot.filePath !== path) throw new AnnotationConflict(path);
+    return this.deleteSelection(file, singleDeletion(snapshot, annotationId));
+  }
+
+  async deleteSelection(file: TFile, intent: DeletionIntent): Promise<FileAnnotationDocument> {
+    const { path } = intent;
+    const requested = { ...intent };
+    const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+    return this.enqueueDocument(path, async () => {
+      if (this.unverified.has(this.toSidecarPath(path))) {
+        new Notice("上一次删除结果待核对，请先刷新批注。");
+        throw new AnnotationConflict(path);
+      }
+      const result = await this.commitChanges(file, disk => applyDeletion(disk, requested), valid, true);
+      if (!result) throw new AnnotationConflict(path);
+      return result;
+    }, path, true);
   }
 
   async migrateFilePath(
@@ -1059,11 +1144,16 @@ export class AnnotationStore {
     }
   }
 
-  private enqueueDocument<T>(filePath: string, task: () => Promise<T>, destination = filePath): Promise<T> {
+  private enqueueDocument<T>(filePath: string, task: () => Promise<T>, destination = filePath, handlesPending = false): Promise<T> {
     // Reserve both physical paths synchronously. Distinct sources can share one legacy name.
     const keys = new Set([this.toSidecarPath(filePath), this.toSidecarPath(destination)]);
     const previous = Array.from(keys, key => this.documentWrites.get(key));
-    const next = Promise.all(previous).then(task);
+    const next = Promise.all(previous).then(async () => {
+      if (!handlesPending) {
+        for (const key of keys) if (this.unverified.has(key)) await this.checkDelete(key);
+      }
+      return task();
+    });
     const tail = next.then(() => undefined, () => undefined);
     for (const key of keys) this.documentWrites.set(key, tail);
     void tail.then(() => {

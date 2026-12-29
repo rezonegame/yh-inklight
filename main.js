@@ -10779,6 +10779,79 @@ function cloneDocument(document2) {
   return JSON.parse(JSON.stringify(document2));
 }
 
+// src/storage/annotationDeletion.ts
+var fields = {
+  md: ["highlights", "comments"],
+  pdf: ["pdfHighlights", "pdfComments"],
+  epub: ["epubHighlights", "epubComments"]
+};
+function conflict() {
+  throw new AnnotationConflict("\u5220\u9664\u76EE\u6807\u6216\u5173\u8054\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u6838\u5BF9");
+}
+function members(doc) {
+  const rows = /* @__PURE__ */ new Map();
+  for (const field of Object.values(fields).flat()) {
+    if (!Array.isArray(doc[field])) conflict();
+    for (const entry of doc[field]) {
+      if (typeof entry?.id !== "string" || !entry.id.trim() || rows.has(entry.id)) conflict();
+      rows.set(entry.id, { field, entry });
+    }
+  }
+  return rows;
+}
+function inspect(rows, mode, h3, n3) {
+  const [highlights, comments] = fields[mode];
+  const get = (id, field) => {
+    if (id === null) return null;
+    const row = rows.get(id);
+    if (!row || row.field !== field) conflict();
+    return row.entry;
+  };
+  const note = get(n3, comments);
+  if (note?.highlightId != null && h3 !== null && note.highlightId !== h3) conflict();
+  const parent = get(h3 ?? note?.highlightId ?? null, highlights);
+  if (!parent && !note) conflict();
+  const children = [];
+  if (parent) {
+    for (const { entry, field } of rows.values()) {
+      if (entry.highlightId !== parent.id) continue;
+      if (field !== comments) conflict();
+      children.push(entry);
+    }
+  }
+  const scopes = [];
+  if (h3 !== null && !children.length) scopes.push("highlight");
+  if (note) scopes.push("note");
+  if (h3 !== null && note?.highlightId === h3 && children.length === 1) scopes.unshift("pair");
+  return { snapshot: JSON.stringify([parent, note, children]), scopes };
+}
+function deletionChoices(doc, mode, highlight, note) {
+  const { snapshot, scopes } = inspect(members(doc), mode, highlight, note);
+  return scopes.map((scope) => ({ path: doc.filePath, mode, highlight, note, scope, snapshot }));
+}
+function singleDeletion(doc, id) {
+  const row = members(doc).get(id);
+  for (const mode of Object.keys(fields)) {
+    const [highlight, note] = fields[mode];
+    if (row?.field === highlight || row?.field === note) {
+      return deletionChoices(doc, mode, row.field === highlight ? id : null, row.field === note ? id : null)[0] ?? conflict();
+    }
+  }
+  return conflict();
+}
+function applyDeletion(doc, intent) {
+  const { path, mode, highlight, note, scope, snapshot } = intent;
+  const current = inspect(members(doc), mode, highlight, note);
+  if (path !== doc.filePath || snapshot !== current.snapshot || !current.scopes.includes(scope)) conflict();
+  const [highlights, comments] = fields[mode];
+  return {
+    ...doc,
+    ...scope !== "note" && { [highlights]: doc[highlights].filter((item) => item.id !== highlight) },
+    ...scope !== "highlight" && { [comments]: doc[comments].filter((item) => item.id !== note) },
+    lastModified: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+
 // src/storage/annotationStore.ts
 var STORE_DIR = ".obsidian-annotations";
 var INDEX_PATH = (0, import_obsidian12.normalizePath)(`${STORE_DIR}/index.json`);
@@ -10802,10 +10875,11 @@ var AnnotationStoreWriteError = class extends Error {
     this.name = "AnnotationStoreWriteError";
   }
 };
-var AnnotationStore = class {
+var _AnnotationStore = class _AnnotationStore {
   constructor(app, getAnnotationTags = () => []) {
     this.app = app;
     this.getAnnotationTags = getAnnotationTags;
+    this.unverified = /* @__PURE__ */ new Map();
     this.documents = /* @__PURE__ */ new Map();
     this.documentWrites = /* @__PURE__ */ new Map();
     this.indexWriteTail = Promise.resolve();
@@ -10813,6 +10887,21 @@ var AnnotationStore = class {
     this.changeVersion = 0;
     this.revisions = /* @__PURE__ */ new WeakMap();
     this.annotationChangeListener = null;
+    try {
+      const saved = app.loadLocalStorage?.(_AnnotationStore.recoveryKey);
+      if (Array.isArray(saved)) {
+        for (const item of saved) {
+          if (!Array.isArray(item) || typeof item[0] !== "string") continue;
+          const pending2 = item[1];
+          if (typeof pending2?.source === "string" && typeof pending2.before === "string" && typeof pending2.after === "string") {
+            const { source, before, after } = pending2;
+            this.unverified.set(item[0], { source, before, after });
+          }
+        }
+      }
+    } catch {
+      new import_obsidian12.Notice("\u672C\u673A\u6838\u5BF9\u8BB0\u5F55\u4E0D\u53EF\u7528\uFF0C\u5982\u6709\u672A\u786E\u8BA4\u7684\u5220\u9664\u8BF7\u5148\u6838\u5BF9\u5907\u4EFD\u3002");
+    }
   }
   get version() {
     return this.changeVersion;
@@ -10922,7 +11011,9 @@ var AnnotationStore = class {
   }
   async getDocument(file) {
     const filePath = this.normalizeVaultPath(file.path);
-    await this.documentWrites.get(this.toSidecarPath(filePath));
+    const sidecar = this.toSidecarPath(filePath);
+    await this.documentWrites.get(sidecar);
+    if (this.unverified.has(sidecar)) await this.enqueueDocument(filePath, () => this.checkDelete(sidecar), filePath, true);
     if (file.path !== filePath) return this.getDocument(file);
     const cacheKey = this.toCacheKey(filePath);
     const cached = this.documents.get(cacheKey);
@@ -11037,12 +11128,13 @@ var AnnotationStore = class {
     }
     return results;
   }
-  async commitChanges(file, derive, valid) {
+  async commitChanges(file, derive, valid, deleting = false) {
     const path = file.path;
     const key = this.toCacheKey(path);
     const adapter = this.app.vault.adapter;
     const sidecar = this.toSidecarPath(path);
     const changed = new Error("\u5199\u5165\u671F\u95F4\u6279\u6CE8\u5DF2\u53D8\u5316");
+    let submitted;
     try {
       await this.ensureStoreDir();
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -11062,37 +11154,84 @@ var AnnotationStore = class {
           try {
             await adapter.process(sidecar, (latest) => {
               if (!valid() || latest !== raw) throw changed;
+              if (deleting) submitted = { before: raw, after: content };
               return content;
             });
           } catch (error) {
-            if (error === changed) continue;
+            if (error === changed && !submitted) continue;
             throw error;
           }
         }
         this.verifyPersistedDocument(next, await this.readExistingJson(sidecar), sidecar);
-        this.documents.set(key, next);
-        this.changeVersion++;
-        await this.indexCommittedDocument(next, sidecar);
-        if (this.annotationChangeListener && readingAnnotationsChanged(disk, next)) {
-          try {
-            this.annotationChangeListener(file);
-          } catch (error) {
-            console.error("yh-inklight: failed to schedule reading note sync", error);
-          }
-        }
+        submitted = void 0;
+        await this.publishDocument(file, disk, next, sidecar);
         return next;
       }
       if (!valid()) return null;
       throw changed;
     } catch (error) {
       this.documents.delete(key);
+      if (submitted) {
+        const pending2 = { source: path, before: await this.hashString(submitted.before), after: await this.hashString(submitted.after) };
+        this.unverified.set(sidecar, pending2);
+        new import_obsidian12.Notice("\u5220\u9664\u7ED3\u679C\u5F85\u6838\u5BF9\uFF0C\u8BF7\u52FF\u91CD\u590D\u5220\u9664\u3002\u8BF7\u4FDD\u7559 .bak\uFF0C\u68C0\u67E5\u540C\u6B65\u540E\u5237\u65B0\u6279\u6CE8\u3002", 8e3);
+        this.persistPendingDeletes();
+        throw new AnnotationStoreWriteError(sidecar, error);
+      }
       if (error instanceof AnnotationStoreReadError) throw error;
       if (error instanceof AnnotationConflict || error === changed) {
         new import_obsidian12.Notice("\u6279\u6CE8\u5B58\u5728\u5E76\u53D1\u66F4\u6539\uFF0C\u5DF2\u505C\u6B62\u5199\u5165\u3002\u8BF7\u4FDD\u7559\u672C\u5730\u5185\u5BB9\uFF0C\u91CD\u65B0\u6253\u5F00\u5E76\u6838\u5BF9\u540E\u91CD\u8BD5\u3002");
         throw error;
       }
-      new import_obsidian12.Notice(`\u65E0\u6CD5\u786E\u8BA4\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\uFF1A${sidecar}`);
+      new import_obsidian12.Notice(deleting ? "\u5220\u9664\u672A\u5199\u5165\uFF0C\u8BF7\u68C0\u67E5\u5907\u4EFD\u53CA\u5199\u5165\u6743\u9650\u3002" : `\u65E0\u6CD5\u786E\u8BA4\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u5199\u5165\u6743\u9650\u6216\u540C\u6B65\u72B6\u6001\uFF1A${sidecar}`);
       throw new AnnotationStoreWriteError(sidecar, error);
+    }
+  }
+  // A failed process/readback can still mean the replacement reached disk.
+  // Persist only fingerprints, not excerpts. Never replay an uncertain delete.
+  persistPendingDeletes() {
+    try {
+      this.app.saveLocalStorage?.(_AnnotationStore.recoveryKey, this.unverified.size ? Array.from(this.unverified) : null);
+    } catch {
+      new import_obsidian12.Notice("\u672C\u673A\u65E0\u6CD5\u8BB0\u5F55\u6838\u5BF9\u72B6\u6001\uFF0C\u8BF7\u4FDD\u7559\u6279\u6CE8\u548C\u5907\u4EFD\uFF0C\u5728\u9000\u51FA\u524D\u5B8C\u6210\u6838\u5BF9\u3002");
+    }
+  }
+  async checkDelete(sidecar) {
+    const pending2 = this.unverified.get(sidecar);
+    if (!pending2) return;
+    try {
+      const adapter = this.app.vault.adapter;
+      const raw = await adapter.read(sidecar);
+      const backup = await adapter.read(this.toBackupPath(sidecar));
+      const file = this.app.vault.getAbstractFileByPath(pending2.source);
+      if (!(file instanceof import_obsidian12.TFile) || this.toSidecarPath(file.path) !== sidecar || await this.hashString(backup) !== pending2.before) throw new Error("\u6765\u6E90\u6216\u5907\u4EFD\u53D8\u5316");
+      const before = JSON.parse(backup);
+      this.assertOwner(before, file.path);
+      if (raw !== backup) {
+        if (await this.hashString(raw) !== pending2.after) throw new Error("\u5220\u9664\u7ED3\u679C\u4E0D\u5339\u914D");
+        const after = JSON.parse(raw);
+        this.assertOwner(after, file.path);
+        await this.publishDocument(file, before, after, sidecar);
+      }
+      this.unverified.delete(sidecar);
+      this.persistPendingDeletes();
+      new import_obsidian12.Notice(raw === backup ? "\u5DF2\u6838\u5BF9\uFF1A\u5220\u9664\u672A\u5199\u5165\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002" : "\u5DF2\u6838\u5BF9\uFF1A\u5220\u9664\u5DF2\u5199\u5165\uFF0C\u65E0\u9700\u91CD\u590D\u5220\u9664\u3002");
+    } catch (error) {
+      new import_obsidian12.Notice("\u5220\u9664\u7ED3\u679C\u4ECD\u5F85\u6838\u5BF9\uFF0C\u5DF2\u6682\u505C\u8BE5\u6587\u4EF6\u7684\u5199\u5165\u3002\u8BF7\u4FDD\u7559\u6279\u6CE8\u6587\u4EF6\u4E0E .bak \u5E76\u68C0\u67E5\u540C\u6B65\u72B6\u6001\u3002");
+      throw new AnnotationStoreWriteError(sidecar, error);
+    }
+  }
+  async publishDocument(file, disk, next, sidecar) {
+    this.documents.set(this.toCacheKey(next.filePath), next);
+    this.changeVersion++;
+    await this.indexCommittedDocument(next, sidecar);
+    if (this.annotationChangeListener && readingAnnotationsChanged(disk, next)) {
+      try {
+        this.annotationChangeListener(file);
+      } catch (error) {
+        console.error("yh-inklight: failed to schedule reading note sync", error);
+        new import_obsidian12.Notice("\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u9605\u8BFB\u7B14\u8BB0\u540C\u6B65\u8C03\u5EA6\u5931\u8D25\u3002");
+      }
     }
   }
   async indexCommittedDocument(document2, sidecar) {
@@ -11189,16 +11328,24 @@ var AnnotationStore = class {
     }));
   }
   async removeAnnotation(file, annotationId) {
-    return this.mutateDocument(file, (document2) => ({
-      ...document2,
-      highlights: document2.highlights.filter((item) => item.id !== annotationId),
-      comments: document2.comments.filter((item) => item.id !== annotationId),
-      pdfHighlights: document2.pdfHighlights.filter((item) => item.id !== annotationId),
-      pdfComments: document2.pdfComments.filter((item) => item.id !== annotationId),
-      epubHighlights: document2.epubHighlights.filter((item) => item.id !== annotationId),
-      epubComments: document2.epubComments.filter((item) => item.id !== annotationId),
-      lastModified: (/* @__PURE__ */ new Date()).toISOString()
-    }));
+    const path = file.path;
+    const snapshot = this.getCachedDocument(path) ?? await this.getDocument(file);
+    if (snapshot.filePath !== path) throw new AnnotationConflict(path);
+    return this.deleteSelection(file, singleDeletion(snapshot, annotationId));
+  }
+  async deleteSelection(file, intent) {
+    const { path } = intent;
+    const requested = { ...intent };
+    const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+    return this.enqueueDocument(path, async () => {
+      if (this.unverified.has(this.toSidecarPath(path))) {
+        new import_obsidian12.Notice("\u4E0A\u4E00\u6B21\u5220\u9664\u7ED3\u679C\u5F85\u6838\u5BF9\uFF0C\u8BF7\u5148\u5237\u65B0\u6279\u6CE8\u3002");
+        throw new AnnotationConflict(path);
+      }
+      const result = await this.commitChanges(file, (disk) => applyDeletion(disk, requested), valid, true);
+      if (!result) throw new AnnotationConflict(path);
+      return result;
+    }, path, true);
   }
   async migrateFilePath(oldPath, file, updateNote) {
     const from = this.normalizeVaultPath(oldPath);
@@ -11661,10 +11808,15 @@ ${body}`;
       await this.app.vault.adapter.remove(normalizedPath);
     }
   }
-  enqueueDocument(filePath, task, destination = filePath) {
+  enqueueDocument(filePath, task, destination = filePath, handlesPending = false) {
     const keys = /* @__PURE__ */ new Set([this.toSidecarPath(filePath), this.toSidecarPath(destination)]);
     const previous = Array.from(keys, (key) => this.documentWrites.get(key));
-    const next = Promise.all(previous).then(task);
+    const next = Promise.all(previous).then(async () => {
+      if (!handlesPending) {
+        for (const key of keys) if (this.unverified.has(key)) await this.checkDelete(key);
+      }
+      return task();
+    });
     const tail = next.then(() => void 0, () => void 0);
     for (const key of keys) this.documentWrites.set(key, tail);
     void tail.then(() => {
@@ -11703,9 +11855,11 @@ ${body}`;
     return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 };
+_AnnotationStore.recoveryKey = "yh-inklight:pending-deletions";
+var AnnotationStore = _AnnotationStore;
 function readingAnnotationsChanged(before, after) {
-  const fields = ["pdfHighlights", "pdfComments", "epubHighlights", "epubComments"];
-  return fields.some((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+  const fields2 = ["pdfHighlights", "pdfComments", "epubHighlights", "epubComments"];
+  return fields2.some((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
 }
 function hashPath2(value) {
   let hash = 2166136261;
@@ -12034,6 +12188,8 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     this.closed = false;
     this.cardComponent = null;
     this.viewportCleanup = null;
+    this.deleting = /* @__PURE__ */ new WeakSet();
+    this.cardSources = /* @__PURE__ */ new WeakMap();
     this.cardCache = null;
   }
   getViewType() {
@@ -12367,6 +12523,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         note
       });
     }
+    for (const card of cards) this.cardSources.set(card, document2);
     return cards;
   }
   findAttachedMarkdownNote(highlight, comments, usedNotes) {
@@ -12408,7 +12565,10 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       attr: { type: "button", title: "Refresh", "aria-label": "Refresh annotations" }
     });
     (0, import_obsidian14.setIcon)(refresh, "refresh-cw");
-    refresh.addEventListener("click", () => this.requestRender());
+    refresh.addEventListener("click", () => {
+      this.cardCache = null;
+      void this.refreshList().catch(() => new import_obsidian14.Notice("\u65E0\u6CD5\u5237\u65B0\u6279\u6CE8\uFF0C\u8BF7\u6838\u5BF9\u6765\u6E90\u53CA\u5907\u4EFD\u3002"));
+    });
     const close = actions.createEl("button", {
       cls: "yh-icon-btn yh-ov-close",
       attr: { type: "button", title: "Close panel", "aria-label": "Close panel" }
@@ -12721,11 +12881,19 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         void this.plugin.copyAnnotationLink(card.sourcePath, targetId);
       });
     });
-    menu.addItem((item) => {
-      item.setTitle("Delete annotation").setIcon("trash-2").onClick(() => {
-        void this.deleteCard(file, card).then(() => this.plugin.refreshAnnotations());
-      });
-    });
+    const labels = { pair: "\u5220\u9664\u9AD8\u4EAE\u548C\u5173\u8054\u6279\u6CE8", highlight: "\u4EC5\u5220\u9664\u9AD8\u4EAE", note: "\u4EC5\u5220\u9664\u6B64\u6761\u6279\u6CE8" };
+    const source = this.cardSources.get(card);
+    try {
+      const choices = source ? deletionChoices(source, card.mode, card.highlight?.id ?? null, card.note?.id ?? null) : [];
+      for (const intent of choices) {
+        menu.addItem((item) => item.setTitle(labels[intent.scope]).setIcon("trash-2").onClick(() => {
+          void this.deleteCard(file, card, intent);
+        }));
+      }
+      if (!choices.length) new import_obsidian14.Notice("\u5173\u8054\u5173\u7CFB\u4E0D\u660E\u786E\uFF0C\u8BF7\u5237\u65B0\u5E76\u6838\u5BF9\u6279\u6CE8\u3002");
+    } catch {
+      new import_obsidian14.Notice("\u6279\u6CE8\u7F16\u53F7\u6216\u5173\u8054\u5F02\u5E38\uFF0C\u5DF2\u505C\u6B62\u5220\u9664\u3002\u8BF7\u5237\u65B0\u6838\u5BF9\u3002");
+    }
     if (position instanceof MouseEvent) {
       menu.showAtMouseEvent(position);
     } else {
@@ -12904,12 +13072,21 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       });
     }
   }
-  async deleteCard(file, card) {
-    if (card.highlight) {
-      await this.plugin.store.removeAnnotation(file, card.highlight.id);
-    }
-    if (card.note) {
-      await this.plugin.store.removeAnnotation(file, card.note.id);
+  async deleteCard(file, card, intent) {
+    if (this.closed || this.deleting.has(card)) return;
+    this.deleting.add(card);
+    let committed = false;
+    try {
+      await this.plugin.store.deleteSelection(file, intent);
+      committed = true;
+      await this.plugin.refreshAnnotations(file);
+    } catch (error) {
+      this.cardCache = null;
+      console.error("yh-inklight: card deletion or refresh failed", error);
+      if (committed) new import_obsidian14.Notice("\u5220\u9664\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u754C\u9762\u5237\u65B0\u5931\u8D25\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u6279\u6CE8\u4FA7\u680F\u3002");
+      else if (this.fileForCard(card) !== file || file.path !== intent.path) new import_obsidian14.Notice("\u6765\u6E90\u5DF2\u53D8\u5316\uFF0C\u8BF7\u5237\u65B0\u6838\u5BF9\u3002");
+    } finally {
+      this.deleting.delete(card);
     }
   }
   fileForCard(card) {
@@ -16779,6 +16956,9 @@ var ReadingNoteSync = class {
     this.noteQueues = /* @__PURE__ */ new Map();
     this.disposed = false;
   }
+  isProjecting(note) {
+    return this.noteQueues.has(note.path);
+  }
   schedule(file, delay = 300) {
     if (this.disposed || !isReadingNoteSource(file)) return;
     const pending2 = this.timers.get(file.path);
@@ -17327,6 +17507,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     }
   }
   async refreshAnnotations(changedFile) {
+    if (changedFile?.extension === "pdf") this.pdfLayer.refresh();
     this.app.workspace.updateOptions();
     for (const leaf of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
       const view = leaf.view;
@@ -17547,6 +17728,10 @@ ${lines.slice(0, 8).join("\n")}`);
           return;
         }
         try {
+          if (this.readingNoteSync.isProjecting(file)) {
+            const note = await this.store.getFreshDocument(file);
+            if (!note.highlights.length && !note.comments.length) return;
+          }
           if (await this.store.relocateMarkdown(file)) await this.refreshAnnotations();
         } catch (error) {
           console.error("yh-inklight: Markdown relocation failed", error);
@@ -17722,7 +17907,7 @@ ${lines.slice(0, 8).join("\n")}`);
         this.annotationUndo = null;
       }
     }, 7e3);
-    this.annotationUndo = { filePath: file.path, annotationId, label, timer, notice };
+    this.annotationUndo = { file, filePath: file.path, annotationId, label, timer, notice };
     undoButton.addEventListener("click", () => {
       void this.undoLatestHighlight(annotationId);
     });
@@ -17734,13 +17919,23 @@ ${lines.slice(0, 8).join("\n")}`);
     }
     this.clearAnnotationUndo();
     const file = this.app.vault.getAbstractFileByPath(pending2.filePath);
-    if (!(file instanceof import_obsidian25.TFile)) {
+    if (!(file instanceof import_obsidian25.TFile) || file !== pending2.file || file.path !== pending2.filePath) {
+      new import_obsidian25.Notice("\u6765\u6E90\u5DF2\u53D8\u5316\uFF0C\u65E0\u6CD5\u64A4\u9500\u3002");
       return;
     }
-    await this.store.removeAnnotation(file, pending2.annotationId);
-    await this.refreshAnnotationPresentation(file);
-    await this.refreshAnnotations();
-    new import_obsidian25.Notice(`\u5DF2\u64A4\u9500${pending2.label}`);
+    try {
+      await this.store.removeAnnotation(file, pending2.annotationId);
+    } catch {
+      new import_obsidian25.Notice("\u672A\u786E\u8BA4\u64A4\u9500\uFF0C\u8BF7\u5237\u65B0\u5E76\u6838\u5BF9\u6279\u6CE8\u53CA\u5176\u5173\u8054\u3002");
+      return;
+    }
+    try {
+      await this.refreshAnnotationPresentation(file);
+      await this.refreshAnnotations();
+      new import_obsidian25.Notice(`\u5DF2\u64A4\u9500${pending2.label}`);
+    } catch {
+      new import_obsidian25.Notice("\u64A4\u9500\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u5237\u65B0\u6279\u6CE8\u89C6\u56FE\u3002");
+    }
   }
   clearAnnotationUndo() {
     if (!this.annotationUndo) {

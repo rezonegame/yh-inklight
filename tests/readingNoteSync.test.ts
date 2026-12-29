@@ -54,6 +54,33 @@ test("rapid syncs are serialized and preserve handwritten text", async () => {
   sync.dispose();
 });
 
+test("removing an explicit PDF pair removes its projection but not handwritten text or another highlight", async () => {
+  const source = file("book.pdf"), note = file("book.md");
+  const current = document(source, note);
+  const h = { id: "remove-me", createdAt: timestamp, color: "blue" as const,
+    anchor: { pageNumber: 1, selectedText: "selected passage", rects: [] } };
+  current.pdfHighlights.push(h, { ...h, id: "keep-me", anchor: { ...h.anchor, selectedText: "also visible" } });
+  current.pdfComments.push({ ...h, id: "my-note", highlightId: h.id, content: "linked comment",
+    position: { offsetX: 0, offsetY: 0 }, replies: [], author: "reader", updatedAt: timestamp, collapsed: false, resolved: false });
+  let body = initialReadingNote(source) + "\nhandwritten\n";
+  const app = { vault: { process: async (_: TFile, update: (raw: string) => string) => {
+    assert.equal(sync.isProjecting(note), true);
+    assert.equal(sync.isProjecting(source), false);
+    return body = update(body);
+  } } };
+  const sync = new ReadingNoteSync(app as never, { getFreshDocument: async () => current } as unknown as AnnotationStore,
+    { openOrCreate: async () => note } as unknown as ReadingNoteBindingService, () => "", () => []);
+  await sync.sync(source);
+  assert.equal(sync.isProjecting(note), false);
+  assert.match(body, /linked comment/);
+  current.pdfHighlights.shift();
+  current.pdfComments.length = 0;
+  await sync.sync(source);
+  assert.doesNotMatch(body, /remove-me|linked comment|selected passage/);
+  assert.match(body, /keep-me/);
+  assert.ok(body.endsWith("handwritten\n"));
+});
+
 test("damaged managed markers reject writes without changing the note", async () => {
   const source = file("books/book.pdf");
   const note = file("墨光阅读笔记/book - 阅读笔记.md");

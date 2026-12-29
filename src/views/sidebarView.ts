@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian ItemView、AnnotationStore 数据与插件主类回调
- * [OUTPUT]: 对外提供 AnnotationSidebarView，将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示；编辑保留原始基准
+ * [OUTPUT]: 对外提供 AnnotationSidebarView，将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示；编辑与删除保留原始基准，菜单明示删除范围
  * [POS]: 右侧 Leaf 总览与资料库切换；来源保持、派生卡片缓存、分页与移动抽屉交互，过期异步查询不可回写
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -9,6 +9,7 @@ import { Component, ItemView, MarkdownRenderer, MarkdownView, Menu, Notice, Plat
 
 import type OverlayAnnotationsPlugin from "../../main";
 import { isReadingNoteSource } from "../readingNotes/readingNoteBinding";
+import { deletionChoices, DeletionIntent } from "../storage/annotationDeletion";
 import { formatTime } from "../utils/format";
 import {
   ANNOTATION_COLORS,
@@ -100,6 +101,8 @@ export class AnnotationSidebarView extends ItemView {
   private closed = false;
   private cardComponent: Component | null = null;
   private viewportCleanup: (() => void) | null = null;
+  private readonly deleting = new WeakSet<SidebarCard>();
+  private readonly cardSources = new WeakMap<SidebarCard, FileAnnotationDocument>();
   private cardCache: { key: string; documents: FileAnnotationDocument[]; cards: SidebarCard[] } | null = null;
 
   constructor(leaf: WorkspaceLeaf, private readonly plugin: OverlayAnnotationsPlugin) {
@@ -432,6 +435,7 @@ export class AnnotationSidebarView extends ItemView {
       });
     }
 
+    for (const card of cards) this.cardSources.set(card, document);
     return cards;
   }
 
@@ -514,7 +518,10 @@ export class AnnotationSidebarView extends ItemView {
       attr: { type: "button", title: "Refresh", "aria-label": "Refresh annotations" },
     });
     setIcon(refresh, "refresh-cw");
-    refresh.addEventListener("click", () => this.requestRender());
+    refresh.addEventListener("click", () => {
+      this.cardCache = null;
+      void this.refreshList().catch(() => new Notice("无法刷新批注，请核对来源及备份。"));
+    });
 
     const close = actions.createEl("button", {
       cls: "yh-icon-btn yh-ov-close",
@@ -853,11 +860,19 @@ export class AnnotationSidebarView extends ItemView {
         void this.plugin.copyAnnotationLink(card.sourcePath, targetId);
       });
     });
-    menu.addItem((item) => {
-      item.setTitle("Delete annotation").setIcon("trash-2").onClick(() => {
-        void this.deleteCard(file, card).then(() => this.plugin.refreshAnnotations());
-      });
-    });
+    const labels = { pair: "删除高亮和关联批注", highlight: "仅删除高亮", note: "仅删除此条批注" };
+    const source = this.cardSources.get(card);
+    try {
+      const choices = source ? deletionChoices(source, card.mode, card.highlight?.id ?? null, card.note?.id ?? null) : [];
+      for (const intent of choices) {
+        menu.addItem(item => item.setTitle(labels[intent.scope]).setIcon("trash-2").onClick(() => {
+          void this.deleteCard(file, card, intent);
+        }));
+      }
+      if (!choices.length) new Notice("关联关系不明确，请刷新并核对批注。");
+    } catch {
+      new Notice("批注编号或关联异常，已停止删除。请刷新核对。");
+    }
     if (position instanceof MouseEvent) {
       menu.showAtMouseEvent(position);
     } else {
@@ -1053,12 +1068,21 @@ export class AnnotationSidebarView extends ItemView {
     }
   }
 
-  private async deleteCard(file: TFile, card: SidebarCard): Promise<void> {
-    if (card.highlight) {
-      await this.plugin.store.removeAnnotation(file, card.highlight.id);
-    }
-    if (card.note) {
-      await this.plugin.store.removeAnnotation(file, card.note.id);
+  private async deleteCard(file: TFile, card: SidebarCard, intent: DeletionIntent): Promise<void> {
+    if (this.closed || this.deleting.has(card)) return;
+    this.deleting.add(card);
+    let committed = false;
+    try {
+      await this.plugin.store.deleteSelection(file, intent);
+      committed = true;
+      await this.plugin.refreshAnnotations(file);
+    } catch (error) {
+      this.cardCache = null;
+      console.error("yh-inklight: card deletion or refresh failed", error);
+      if (committed) new Notice("删除已保存，但界面刷新失败，请重新打开批注侧栏。");
+      else if (this.fileForCard(card) !== file || file.path !== intent.path) new Notice("来源已变化，请刷新核对。");
+    } finally {
+      this.deleting.delete(card);
     }
   }
 

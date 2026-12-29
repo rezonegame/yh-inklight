@@ -31,7 +31,22 @@ export class ItemView extends FileView {
   removeChild(child) { this.children.delete(child); child.unload(); return child; }
 }
 export class MarkdownView extends FileView {}
-export class Menu {}
+export class Menu {
+  static items = [];
+  constructor() { Menu.items = []; }
+  addItem(build) {
+    const item = {
+      setTitle(title) { this.title = title; return this; },
+      setIcon() { return this; },
+      onClick(callback) { this.click = callback; return this; },
+    };
+    build(item);
+    Menu.items.push(item);
+    return this;
+  }
+  showAtPosition() {}
+  showAtMouseEvent() {}
+}
 export const MarkdownRenderer = { async render(_app, markdown, target) { target.textContent = markdown; } };
 
 export class Modal {

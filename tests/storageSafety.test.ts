@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { TFile } from "obsidian";
+import { applyDeletion, deletionChoices } from "../src/storage/annotationDeletion";
 import { planRepair } from "../src/storage/anchorRepair";
 import { createTextAnchor } from "../src/anchor/textAnchor";
 
@@ -94,6 +95,208 @@ test("library lookup skips hashing books without sidecars", async () => {
   assert.equal(await store.getExistingDocument(vault.source), null);
   assert.equal(vault.readBinaryCalls, 0);
   assert.equal(vault.adapter.files.has(store.toSidecarPath(vault.source.path)), false);
+});
+
+test("a changed reply during compare stops without replacing the primary x100", async () => {
+  for (let i = 0; i < 100; i++) {
+    const { store, file, adapter, sidecar, intent } = await paired();
+    let calls = 0;
+    adapter.beforeProcess = path => {
+      calls++;
+      const remote = JSON.parse(adapter.files.get(path)!);
+      remote.comments[0].replies.push({ id: "late", content: "reply", createdAt: mark.createdAt });
+      adapter.files.set(path, JSON.stringify(remote));
+    };
+    await assert.rejects(store.deleteSelection(file, intent), /冲突/);
+    assert.equal(calls, 1);
+    const actual = JSON.parse(adapter.files.get(sidecar)!);
+    assert.equal(actual.highlights.length, 1);
+    assert.equal(actual.comments[0].replies[0].id, "late");
+  }
+});
+
+async function paired() {
+  const ctx = await seeded("book.md");
+  const { store, file } = ctx;
+  await store.addHighlight(file, mark);
+  const doc = await store.addComment(file, {
+    ...mark, id: "n", highlightId: "h", content: "memo", tagId: "insight",
+    replies: [], updatedAt: mark.createdAt, author: "test", resolved: false, collapsed: false,
+    position: { offsetX: 0, offsetY: 0 },
+  });
+  const [intent] = deletionChoices(doc, "md", "h", "n");
+  assert.equal(intent.scope, "pair");
+  return { ...ctx, intent, doc };
+}
+
+test("explicit deletion performs one verified commit, not a second delete, for each format", async () => {
+  for (const mode of ["md", "pdf", "epub"] as const) {
+    const { file, adapter, store, doc, sidecar, vault } = await paired();
+    const [h, n] = mode === "md" ? ["highlights", "comments"] : mode === "pdf" ? ["pdfHighlights", "pdfComments"] : ["epubHighlights", "epubComments"];
+    const d = { ...doc, highlights: [], comments: [], extra: { kept: true },
+      [h]: [mark, ...doc[h].filter(row => row.id !== mark.id)], [n]: doc.comments };
+    const raw = JSON.stringify(d);
+    adapter.files.set(sidecar, raw);
+    const calls = { backup: 0, main: 0, verify: 0, index: 0, sync: 0 };
+    store.setAnnotationChangeListener(() => calls.sync++);
+    const write = adapter.write.bind(adapter), read = adapter.read.bind(adapter);
+    adapter.write = async (path, data) => {
+      if (path.endsWith(".bak")) calls.backup++;
+      if (path.endsWith("/index.json")) calls.index++;
+      await write(path, data);
+    };
+    adapter.beforeProcess = () => { if (++calls.main === 2) throw Error("no second write"); };
+    adapter.read = async path => { if (path === sidecar && calls.main) calls.verify++; return read(path); };
+    const version = store.version;
+    const [intent] = deletionChoices(d, mode, "h", "n");
+    const saved = await store.deleteSelection(file, intent);
+    assert.deepEqual(calls, { backup: 1, main: 1, verify: 1, index: 1, sync: mode === "md" ? 0 : 1 });
+    assert.equal(store.version, version + 1);
+    assert.equal(adapter.files.get(sidecar + ".bak"), raw);
+    assert.equal(saved[h].some(row => row.id === "h"), false);
+    assert.equal(saved[n].length, 0);
+    assert.equal(saved.extra.kept, true);
+    const reload = new AnnotationStore(createApp(vault) as never);
+    await reload.initialize();
+    assert.equal(await reload.findAnnotationTarget(file.path, "h"), null);
+    assert.equal(await reload.findAnnotationTarget(file.path, "n"), null);
+    assert.equal((await reload.findAnnotationTarget(file.path, "original"))?.id, "original");
+    assert.equal((await reload.getIndexedDocuments()).length, 1);
+  }
+});
+
+test("inferred cards only offer single targets; explicit multi-comment cards never remove the parent", async () => {
+  const { doc, store, file } = await paired();
+  for (const mode of ["md", "pdf", "epub"] as const) {
+    const h = mode === "md" ? "highlights" : mode + "Highlights";
+    const n = mode === "md" ? "comments" : mode + "Comments";
+    const data = { ...doc, highlights: [], comments: [], [h]: [mark], [n]: [{ ...doc.comments[0], highlightId: undefined }] };
+    const options = deletionChoices(data, mode, "h", "n");
+    assert.deepEqual(options.map(i => i.scope), ["highlight", "note"]);
+    assert.throws(() => applyDeletion(data, { ...options[0], scope: "pair" }));
+    for (const intent of options) {
+      const result = applyDeletion(data, intent);
+      assert.equal(result[h].length + result[n].length, 1);
+      assert.equal(result[n].length, intent.scope === "note" ? 0 : 1);
+    }
+  }
+  const multi = await store.addComment(file, { ...doc.comments[0], id: "other" });
+  const choices = deletionChoices(multi, "md", "h", "n");
+  assert.deepEqual(choices.map(choice => choice.scope), ["note"]);
+  await assert.rejects(store.removeAnnotation(file, "h"), /冲突/);
+  const after = await store.deleteSelection(file, choices[0]);
+  assert.deepEqual(after.highlights.map(h => h.id), ["h"]);
+  assert.deepEqual(after.comments.map(n => n.id), ["other"]);
+  await store.removeAnnotation(file, "other");
+  assert.equal((await store.getFreshDocument(file)).highlights.length, 1);
+});
+
+test("invalid membership, renamed or replaced source prevents deletion without touching backups", async () => {
+  const { doc, store, file, adapter, vault, sidecar, intent } = await paired();
+  const old = adapter.files.get(sidecar + ".bak");
+  for (const changed of [
+    { ...doc, comments: [] }, { ...doc, highlights: [] }, { ...doc, pdfComments: doc.comments },
+    { ...doc, pdfHighlights: [{ ...mark, id: "" }] }, { ...doc, pdfHighlights: "bad" },
+    { ...doc, comments: [{ ...doc.comments[0], highlightId: "different" }] },
+    { ...doc, comments: [{ ...doc.comments[0], replies: [{ id: "r", content: "new" }] }] },
+  ]) {
+    const raw = JSON.stringify(changed);
+    adapter.files.set(sidecar, raw);
+    await assert.rejects(store.deleteSelection(file, intent));
+    assert.equal(adapter.files.get(sidecar), raw);
+    assert.equal(adapter.files.get(sidecar + ".bak"), old);
+  }
+  adapter.files.set(sidecar, JSON.stringify(doc));
+  const before = new Map(adapter.files);
+  file.path = "Book.md";
+  await assert.rejects(store.deleteSelection(file, intent));
+  file.path = doc.filePath;
+  vault.getAbstractFileByPath = () => new FakeFile(doc.filePath);
+  await assert.rejects(store.deleteSelection(file, intent));
+  assert.deepEqual(adapter.files, before);
+});
+
+test("racing writers preserve unrelated edits, refuse new children and serialize double clicks x100", async () => {
+  for (let i = 0; i < 100; i++) {
+    const { file, vault, store, intent, adapter, sidecar, doc } = await paired();
+    const other = new AnnotationStore(createApp(vault) as never);
+    await other.initialize();
+    await other.addComment(file, { ...doc.comments[0], id: "other" });
+    await assert.rejects(store.deleteSelection(file, intent), /冲突/);
+    await other.removeAnnotation(file, "other");
+    let attempts = 0, incoming = "";
+    adapter.beforeProcess = path => {
+      if (++attempts !== 1) return;
+      const remote = JSON.parse(adapter.files.get(path)!);
+      remote.epubProgress = { percent: 0.8 };
+      remote.readingNoteBinding = { notePath: "handwritten.md" };
+      remote.highlights.push({ ...mark, id: "new" });
+      incoming = JSON.stringify(remote);
+      adapter.files.set(path, incoming);
+    };
+    const both = await Promise.allSettled([store.deleteSelection(file, intent), store.deleteSelection(file, intent)]);
+    assert.deepEqual(both.map(outcome => outcome.status), ["fulfilled", "rejected"]);
+    assert.equal(attempts, 2);
+    assert.equal(adapter.files.get(sidecar + ".bak"), incoming);
+    const after = await other.getFreshDocument(file);
+    assert.equal(after.readingNoteBinding?.notePath, "handwritten.md");
+    assert.equal(after.epubProgress?.percent, 0.8);
+    assert.deepEqual(after.highlights.map(h => h.id), ["new"]);
+    assert.deepEqual(after.comments, []);
+  }
+});
+
+test("delete failure before replacement leaves the original intact and retryable", async () => {
+  for (const stage of ["backup", "verify backup", "process"]) {
+    const { store, file, adapter, sidecar, intent } = await paired();
+    const raw = adapter.files.get(sidecar), version = store.version;
+    const read = adapter.read.bind(adapter);
+    adapter.failBackup = stage === "backup";
+    if (stage === "verify backup") adapter.read = async path => path.endsWith(".bak") ? "bad" : read(path);
+    if (stage === "process") adapter.beforeProcess = () => { throw Error("not written"); };
+    await assert.rejects(store.deleteSelection(file, intent));
+    assert.equal(adapter.files.get(sidecar), raw);
+    assert.equal(store.version, version);
+    adapter.beforeProcess = undefined;
+    adapter.failBackup = false;
+    adapter.read = read;
+    await store.deleteSelection(file, intent);
+    assert.equal(adapter.files.get(sidecar + ".bak"), raw);
+  }
+});
+
+test("unknown replacement is never replayed, even after restart; only exact verified states unlock", async () => {
+  for (const landed of [true, false]) {
+    const { vault, store, file, sidecar, adapter, intent } = await paired();
+    const local = new Map();
+    const app = { vault, loadLocalStorage: key => local.get(key), saveLocalStorage: (key, value) => local.set(key, value) };
+    const writer = new AnnotationStore(app as never);
+    const before = adapter.files.get(sidecar);
+    const process = adapter.process.bind(adapter);
+    adapter.process = async (path, change) => {
+      const next = change(adapter.files.get(path)!);
+      if (landed) adapter.files.set(path, next);
+      throw Error("write acknowledgement lost");
+    };
+    await assert.rejects(writer.deleteSelection(file, intent));
+    assert.equal(writer.version, 0);
+    assert.equal(local.size, 1);
+    const actual = adapter.files.get(sidecar);
+    adapter.files.set(sidecar, JSON.stringify({ ...JSON.parse(actual!), extra: true }));
+    const frozen = new Map(adapter.files);
+    adapter.process = process;
+    const reader = new AnnotationStore(app as never);
+    await reader.initialize();
+    await assert.rejects(reader.addHighlight(file, { ...mark, id: "retry" }));
+    assert.deepEqual(adapter.files, frozen);
+    adapter.files.set(sidecar, actual!);
+    const result = await reader.getDocument(file);
+    assert.equal(result.highlights.length, Number(!landed));
+    assert.equal(result.comments.length, Number(!landed));
+    assert.equal(adapter.files.get(sidecar + ".bak"), before);
+    assert.equal([...local.values()][0], null);
+    assert.equal(store.version, 3);
+  }
 });
 
 function createApp(vault: FakeVault): { vault: FakeVault } {

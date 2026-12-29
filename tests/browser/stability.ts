@@ -4,7 +4,7 @@ import { normalizeEpubReadingProfile } from "../../src/storage/types";
 import { ReadingLibraryView } from "../../src/epub/EpubBookshelfView";
 import { EpubSearchController } from "../../src/epub/EpubSearch";
 import { EpubPreviews, footnote } from "../../src/epub/EpubPreviews";
-import { Component, Platform, TFile, editorInfoField } from "obsidian";
+import { Component, Menu, Platform, TFile, editorInfoField } from "obsidian";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createHighlightExtension } from "../../src/editor/highlightExtension";
@@ -199,7 +199,44 @@ async function mountSidebar(count = 500) {
   return { view, store, file, content, reads: () => reads, collapsed: () => collapsed, loseFocus: () => { active = null; }, setDocument: (data: any) => { documentData = data; store.version++; }, setLoader: (value: (() => Promise<any>) | null) => { loader = value; store.version++; } };
 }
 
+async function deletionMenuTests() {
+  const fixture = await mountSidebar(1);
+  let writes = 0, refreshes = 0, fail = true;
+  const plugin = (fixture.view as any).plugin;
+  plugin.refreshAnnotations = async () => { refreshes++; };
+  plugin.store.deleteSelection = async (file: TFile, intent: any) => {
+    assert(file === fixture.file && intent.scope === "pair", "unexpected deletion scope");
+    writes++;
+    if (fail) throw new Error("simulated write failure");
+  };
+  const actions = () => {
+    fixture.content.querySelector(".yh-ov-card")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    return (Menu as any).items.filter((i: any) => i.title.includes("删除"));
+  };
+  const pair = actions().find((i: any) => i.title === "删除高亮和关联批注");
+  assert(pair, "missing explicit pair menu item");
+  pair.click(); pair.click();
+  await Promise.resolve();
+  assert(writes === 1 && refreshes === 0, "failure refreshed or repeated");
+  fail = false;
+  actions()[0].click();
+  await Promise.resolve();
+  assert(Number(writes) === 2 && Number(refreshes) === 1, "retry or refresh failed");
+  const data = annotationDocument(1);
+  delete data.comments[0].highlightId;
+  fixture.setDocument(data);
+  await fixture.view.render();
+  assert(actions().map((i: any) => i.title).join() === "仅删除高亮,仅删除此条批注", "inferred pair can cascade");
+  data.comments[0].highlightId = "h-0";
+  data.comments.push({ ...data.comments[0], id: "second" });
+  fixture.setDocument(data);
+  await fixture.view.render();
+  assert(actions().map((i: any) => i.title).join() === "仅删除此条批注", "multi-comment parent can cascade");
+  await fixture.view.onClose();
+}
+
 async function sidebarTests() {
+  await deletionMenuTests();
   const fixture = await mountSidebar();
   assert(fixture.content.querySelector(".yh-ov-title")?.textContent === "墨光批注", "missing annotation title");
   assert(!fixture.content.querySelector(".yh-ov-head [aria-label='阅读面板']"), "duplicate annotation navigation");

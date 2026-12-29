@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
  * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位及按修订重定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
- * [POS]: 插件装配根，协调模块，PDF 评论在开窗前锁定来源，不修改用户 Markdown 原文；撤销通知使用 DocumentFragment，卸载保留视图布局
+ * [POS]: 插件装配根，协调模块，PDF 评论在开窗前锁定来源，不修改用户 Markdown 原文；撤销只针对原文件的单条记录，通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -101,6 +101,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   repair!: AnchorRepairView;
   private lastSelection: SelectionSnapshot | null = null;
   private annotationUndo: {
+    file: TFile;
     filePath: string;
     annotationId: string;
     label: string;
@@ -365,6 +366,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
   async refreshAnnotations(changedFile?: TFile): Promise<void> {
+    if (changedFile?.extension === "pdf") this.pdfLayer.refresh();
     this.app.workspace.updateOptions();
     for (const leaf of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
       const view = leaf.view;
@@ -604,6 +606,11 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         }
 
         try {
+          // A managed projection fires modify too. Only relocate the note if it has anchors of its own.
+          if (this.readingNoteSync.isProjecting(file)) {
+            const note = await this.store.getFreshDocument(file);
+            if (!note.highlights.length && !note.comments.length) return;
+          }
           if (await this.store.relocateMarkdown(file)) await this.refreshAnnotations();
         } catch (error) {
           console.error("yh-inklight: Markdown relocation failed", error);
@@ -796,7 +803,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         this.annotationUndo = null;
       }
     }, 7000);
-    this.annotationUndo = { filePath: file.path, annotationId, label, timer, notice };
+    this.annotationUndo = { file, filePath: file.path, annotationId, label, timer, notice };
 
     undoButton.addEventListener("click", () => {
       void this.undoLatestHighlight(annotationId);
@@ -811,14 +818,23 @@ export default class OverlayAnnotationsPlugin extends Plugin {
 
     this.clearAnnotationUndo();
     const file = this.app.vault.getAbstractFileByPath(pending.filePath);
-    if (!(file instanceof TFile)) {
+    if (!(file instanceof TFile) || file !== pending.file || file.path !== pending.filePath) {
+      new Notice("来源已变化，无法撤销。");
       return;
     }
-
-    await this.store.removeAnnotation(file, pending.annotationId);
-    await this.refreshAnnotationPresentation(file);
-    await this.refreshAnnotations();
-    new Notice(`已撤销${pending.label}`);
+    try {
+      await this.store.removeAnnotation(file, pending.annotationId);
+    } catch {
+      new Notice("未确认撤销，请刷新并核对批注及其关联。");
+      return;
+    }
+    try {
+      await this.refreshAnnotationPresentation(file);
+      await this.refreshAnnotations();
+      new Notice(`已撤销${pending.label}`);
+    } catch {
+      new Notice("撤销已保存，请刷新批注视图。");
+    }
   }
 
   private clearAnnotationUndo(): void {

@@ -10,17 +10,18 @@ editor/selectionToolbar.ts: 选中文本后的工具栏，桌面显示在选区�
 pdf/pdfSelection.ts: 原生 PDF 文字层与页面归属检查、值锚点和一次提交的来源校验。
 pdf/pdfAnnotationLayer.ts: 选区意图生命周期、当前原生 PDF viewer 的局部观察、可见页矩形投影、坐标复用、自身变更隔离及过期渲染取消。
 storage/types.ts: sidecar JSON、设置、锚点、高亮、笔记、标签字段、代码选区标记、索引的类型真相源。
-storage/annotationStore.ts: .obsidian-annotations 持久化后端，按修订提交锚点补丁，按来源校验文件 JSON 与全局 index；资料库只读取已有 sidecar，避免新书哈希。
+storage/annotationDeletion.ts: 依明确父子关系核对删除范围，拒绝重号、误连删与过期记录。
+storage/annotationStore.ts: .obsidian-annotations 持久化后端，按修订提交锚点补丁、按来源核验一次删除，按来源校验文件 JSON 与全局 index；资料库只读取已有 sidecar，避免新书哈希。
 storage/exportDestination.ts: 校验独立的批注导出文件夹设置，保留默认位置与 Vault 根目录选项。
 storage/documentMerge.ts: storage 纯逻辑三方合并器，保护跨设备新增、删除、修改和阅读进度。
 readingNotes/readingNoteBinding.ts: PDF/电子书阅读笔记的路径、初始模板、同名冲突处理与显式 sidecar 绑定。
 readingNotes/readingNoteIdentity.ts: 阅读笔记来源 frontmatter 校验与源文件改名时的最小内容迁移。
 readingNotes/readingNoteLifecycle.ts: 阅读笔记及源文件改名/删除的显式绑定迁移。
 readingNotes/readingNoteProjection.ts: PDF/EPUB 批注分组、去重、稳定回链和受管区保护的纯逻辑投影。
-readingNotes/readingNoteSync.ts: 300ms 防抖和按笔记路径串行的自动同步编排。
+readingNotes/readingNoteSync.ts: 标识正在同步的阅读笔记，避免空锚点重复刷新；300ms 防抖和按笔记路径串行的自动同步编排。
 tags/tagDomain.ts: 统一语义标签的默认值、名称校验、旧字段映射与显示解析。
 views/annotationPopover.ts: 窄屏与阅读模式弹层，点击高亮后展示 sidecar 中的高亮和便签内容。
-views/sidebarView.ts: 来源保持与派生卡片缓存的批注总览；每页 40 条，标签入口常显，支持搜索/排序/导出和移动抽屉状态保持。
+views/sidebarView.ts: 来源保持与派生卡片缓存的批注总览；每页 40 条，删除菜单明示范围，标签入口常显，支持搜索/排序/导出和移动抽屉状态保持。
 settings/settingsTab.ts: 插件设置页，管理默认颜色、统一标签、EPUB 阅读排版 profile、作者和迁移策略。
 epub/EpubReaderView.ts: EPUB FileView 生命周期、目录/搜索覆盖面板、进度、批注业务、尺寸变化恢复、电子墨水作用域与控制器装配；正常开书后异步缓存封面，SVG 高亮通过导出的 shadow parts 使用外部 CSS。
 epub/EpubSearch.ts: EPUB 侧栏唯一搜索入口、结果标准化、过期查询保护与搜索监听清理。
