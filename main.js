@@ -7917,6 +7917,15 @@ function locate(source, original, budget) {
     delete anchor.pending;
     return { anchor, orphaned: false, confidence: 1 };
   }
+  if (source.length <= 1024 && budget.candidates && budget.reason === void 0) {
+    budget.candidates--;
+    const at2 = source.indexOf(quote);
+    if (at2 >= 0 && source.indexOf(quote, at2 + 1) < 0) {
+      const next2 = { ...original, ...makeAnchor(source, at2, at2 + quote.length) };
+      delete next2.pending;
+      return { anchor: next2, orphaned: false, confidence: 1 };
+    }
+  }
   const result = bestQuote(source, anchor, budget);
   if (result === void 0) return missing(true);
   if (result === null) return missing();
@@ -7965,15 +7974,27 @@ function bestQuote(source, anchor, budget) {
   if (runner >= 0 && (best < 0.4 || best - runner < 0.15)) return null;
   return { startOffset: position, endOffset: position + quote.length, confidence: 1 };
 }
-function relocateDocumentAnchors(source, document2) {
+async function relocateDocumentAnchors(source, document2, valid, yieldThread = () => new Promise((resolve) => setTimeout(resolve, 0))) {
   const text2 = normalizeLineEndings(source);
   const budget = matchBudget();
-  const move = (item) => {
-    if (item.orphaned && !item.anchor.pending) return item;
-    const { anchor, orphaned } = locate(text2, item.anchor, budget);
-    return { ...item, anchor, orphaned };
-  };
-  return { ...document2, highlights: document2.highlights.map(move), comments: document2.comments.map(move) };
+  const highlights = document2.highlights.slice(), comments = document2.comments.slice();
+  let slice = performance.now(), count = 0;
+  for (const items of [highlights, comments]) {
+    for (let i3 = 0; i3 < items.length; i3++) {
+      if (count >= 128 || performance.now() - slice >= 6) {
+        await yieldThread();
+        if (!valid()) return null;
+        slice = performance.now();
+        count = 0;
+      }
+      count++;
+      const item = items[i3];
+      if (item.orphaned && !item.anchor.pending) continue;
+      const { anchor, orphaned } = locate(text2, item.anchor, budget);
+      if (anchor !== item.anchor || !!item.orphaned !== orphaned) items[i3] = { ...item, anchor, orphaned };
+    }
+  }
+  return valid() ? { ...document2, highlights, comments } : null;
 }
 function normalizeAnchor(anchor) {
   return {
@@ -10913,10 +10934,12 @@ var AnnotationStore = class {
     return this.documents.get(this.toCacheKey(filePath)) ?? null;
   }
   async getExistingDocument(file) {
-    const cached = this.getCachedDocument(file.path);
-    if (cached) return cached;
-    if (!await this.app.vault.adapter.exists(this.toSidecarPath(file.path))) return null;
-    return this.getDocument(file);
+    const path = file.path;
+    const sidecar = this.toSidecarPath(path);
+    await this.documentWrites.get(sidecar);
+    if (this.unverified.has(sidecar)) await this.getDocument(file);
+    if (!await this.app.vault.adapter.exists(sidecar)) return null;
+    return this.getFreshDocument(file);
   }
   // Diagnostics deliberately bypass getDocument, which may hash an unopened book.
   async *inspectAnnotations(signal, loaded) {
@@ -11054,6 +11077,9 @@ var AnnotationStore = class {
       this.documents.set(this.toCacheKey(file.path), this.normalizeDocument(next, file.path));
     });
   }
+  invalidateRelocation(file) {
+    this.revisions.set(file, (this.revisions.get(file) ?? 0) + 1);
+  }
   cancelRelocations() {
     this.relocationSession++;
   }
@@ -11064,13 +11090,14 @@ var AnnotationStore = class {
     const generation = (this.revisions.get(file) ?? 0) + 1;
     this.revisions.set(file, generation);
     const valid = () => this.relocationSession === session && this.revisions.get(file) === generation && file.stat?.mtime === revision && file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
-    const snapshot = await this.getDocument(file);
-    if (!valid()) return false;
+    const snapshot = await this.getExistingDocument(file);
+    if (!valid() || !snapshot || !snapshot.highlights.length && !snapshot.comments.length) return false;
     const source = await this.app.vault.cachedRead(file);
     if (!valid()) return false;
     const fileHash = await this.hashString(source);
     if (!valid()) return false;
-    const moved = relocateDocumentAnchors(source, snapshot);
+    const moved = await relocateDocumentAnchors(source, snapshot, valid);
+    if (!moved || !valid()) return false;
     const highlight = anchorPatches(snapshot.highlights, moved.highlights);
     const comment = anchorPatches(snapshot.comments, moved.comments);
     return this.enqueueDocument(path, async () => {
@@ -11143,6 +11170,10 @@ var AnnotationStore = class {
         const { raw, disk } = await this.readSnapshot(file);
         if (!valid()) return null;
         const next = this.normalizeDocument(derive(disk), path);
+        if (!next.fileHash && file.extension === "md" && (next.highlights.length || next.comments.length)) {
+          next.fileHash = await this.hashFile(file);
+          if (!valid()) return null;
+        }
         validateSidecar(next);
         const content = JSON.stringify(next, null, 2);
         if (raw === null) {
@@ -11643,7 +11674,7 @@ ${body}`;
   async createEmptyDocument(file) {
     return {
       filePath: this.normalizeVaultPath(file.path),
-      fileHash: await this.hashFile(file),
+      fileHash: file.extension === "md" ? "" : await this.hashFile(file),
       lastModified: (/* @__PURE__ */ new Date()).toISOString(),
       highlights: [],
       comments: [],
@@ -17315,6 +17346,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.lastOpenedReadingNote = null;
     this.lastSelection = null;
     this.annotationUndo = null;
+    this.relocationTimers = /* @__PURE__ */ new Map();
   }
   async onload() {
     (0, import_obsidian25.addIcon)("yh-inklight-icon", YH_INKLIGHT_ICON);
@@ -17468,6 +17500,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.registerMarkdownPostProcessor((element, context) => this.renderReadingHighlights(element, context));
   }
   onunload() {
+    this.clearRelocationTimers();
     this.store?.cancelRelocations();
     this.health?.close();
     this.repair?.dispose();
@@ -17738,6 +17771,10 @@ ${lines.slice(0, 8).join("\n")}`);
       console.error("yh-inklight: reading note confirmation failed", error);
     }
   }
+  clearRelocationTimers() {
+    for (const timer of this.relocationTimers.values()) window.clearTimeout(timer);
+    this.relocationTimers.clear();
+  }
   registerEvents() {
     this.registerEvent(this.app.vault.on("delete", (file) => {
       if (this.lastOpenedReadingNote && (this.lastOpenedReadingNote.notePath === file.path || this.lastOpenedReadingNote.notePath.startsWith(`${file.path}/`))) {
@@ -17772,19 +17809,18 @@ ${lines.slice(0, 8).join("\n")}`);
       void this.handleAnnotationClick(event);
     });
     this.registerEvent(
-      this.app.vault.on("modify", async (file) => {
-        if (!(file instanceof import_obsidian25.TFile) || file.extension !== "md") {
-          return;
-        }
-        try {
-          if (this.readingNoteSync.isProjecting(file)) {
-            const note = await this.store.getFreshDocument(file);
-            if (!note.highlights.length && !note.comments.length) return;
-          }
-          if (await this.store.relocateMarkdown(file)) await this.refreshAnnotations();
-        } catch (error) {
-          console.error("yh-inklight: Markdown relocation failed", error);
-        }
+      this.app.vault.on("modify", (file) => {
+        if (!(file instanceof import_obsidian25.TFile) || file.extension !== "md") return;
+        this.store.invalidateRelocation(file);
+        window.clearTimeout(this.relocationTimers.get(file));
+        const path = file.path;
+        this.relocationTimers.set(file, window.setTimeout(() => {
+          this.relocationTimers.delete(file);
+          if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return;
+          void this.store.relocateMarkdown(file).then((changed) => {
+            if (changed) return this.refreshAnnotations(file);
+          }).catch((error) => console.error("yh-inklight: Markdown relocation failed", error));
+        }, 160));
       })
     );
     this.registerEvent(
@@ -17814,6 +17850,7 @@ ${lines.slice(0, 8).join("\n")}`);
     );
     this.registerEvent(
       this.app.workspace.on("file-open", async (file) => {
+        this.clearRelocationTimers();
         this.store.cancelRelocations();
         if (file instanceof import_obsidian25.TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
           this.popover.hide();

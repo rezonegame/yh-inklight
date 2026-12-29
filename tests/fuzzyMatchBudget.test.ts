@@ -17,7 +17,7 @@ import type { FileAnnotationDocument } from "../src/storage/types";
 test("duplicate exact quotes never fall through to a first fuzzy hit", () => {
   const anchor = createTextAnchor("before quote after", 7, 12);
   const budget = { comparisons: 256, cells: 250000, candidates: 2048, strict: true };
-  const deferred = resolveTextAnchor("changed quote", anchor, { ...budget, deadline: -1 });
+  const deferred = resolveTextAnchor("changed ".repeat(200) + "quote", anchor, { ...budget, deadline: -1 });
   assert.deepEqual(deferred.anchor, { ...anchor, pending: "deadline" });
   assert.equal(deferred.orphaned, true);
   for (const source of ["---before quote after---before quote after", "xquoteY zquoteK", ""]) {
@@ -34,7 +34,7 @@ test("duplicate exact quotes never fall through to a first fuzzy hit", () => {
   assert.equal(resolveTextAnchor("abcd", createTextAnchor("", 0, 0)).orphaned, true);
 });
 
-test("100k UTF-16: shared search cap preserves deferred quotes and direct hits", () => {
+test("100k UTF-16: shared search cap preserves deferred quotes and direct hits", async () => {
   const source = "第一段文字用于对照阅读区中的高亮。".repeat(6000).slice(0, 100000);
   const deleted = createTextAnchor("要找的这一整段内容已经被删除", 0, 14);
   for (const [count, missing] of [[100, 1], [1000, 10]]) {
@@ -42,8 +42,21 @@ test("100k UTF-16: shared search cap preserves deferred quotes and direct hits",
       ({ id: String(i), anchor: createTextAnchor(source, i * 97, i * 97 + 7) }));
     const doc = { highlights: [...Array.from({length: missing}, (_, i) => ({id:"x"+i, anchor:deleted})), ...highlights], comments: [] } as unknown as FileAnnotationDocument;
     const start = performance.now();
-    const moved = relocateDocumentAnchors(source, doc);
-    console.log("relocation ms", count, performance.now()-start);
+    let slice = start, longest = 0, yields = 0;
+    const moved = await relocateDocumentAnchors(source, doc, () => true, async () => {
+      longest = Math.max(longest, performance.now() - slice);
+      yields++;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      slice = performance.now();
+    });
+    assert.ok(moved);
+    longest = Math.max(longest, performance.now() - slice);
+    console.log("relocation ms", count, performance.now()-start, "longest",longest,"yields",yields);
+    if (count === 1000) {
+      assert.ok(yields >= 7);
+      let valid = true;
+      assert.equal(await relocateDocumentAnchors(source,doc,()=>valid,async()=>{ valid = false; }),null);
+    }
     assert.ok(moved.highlights.slice(0,missing).every(x => x.orphaned && x.anchor.pending && x.anchor.selectedText === deleted.selectedText));
     assert.deepEqual(moved.highlights.slice(missing).map(h=>h.anchor), highlights.map(h=>h.anchor));
     assert.ok(moved.highlights.slice(missing).every(x => !x.orphaned));

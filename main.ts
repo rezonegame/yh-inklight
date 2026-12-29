@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
- * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位及按修订重定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
+ * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位及按文件合并修订后重定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
  * [POS]: 插件装配根，协调模块，PDF 评论在开窗前锁定来源，不修改用户 Markdown 原文；撤销只针对原文件的单条记录，通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -267,6 +267,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.clearRelocationTimers();
     this.store?.cancelRelocations();
     this.health?.close();
     this.repair?.dispose();
@@ -563,6 +564,13 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     }
   }
 
+  private readonly relocationTimers = new Map<TFile, number>();
+
+  private clearRelocationTimers(): void {
+    for (const timer of this.relocationTimers.values()) window.clearTimeout(timer);
+    this.relocationTimers.clear();
+  }
+
   private registerEvents(): void {
     this.registerEvent(this.app.vault.on("delete", (file) => {
       if (this.lastOpenedReadingNote
@@ -601,21 +609,18 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     });
 
     this.registerEvent(
-      this.app.vault.on("modify", async (file) => {
-        if (!(file instanceof TFile) || file.extension !== "md") {
-          return;
-        }
-
-        try {
-          // A managed projection fires modify too. Only relocate the note if it has anchors of its own.
-          if (this.readingNoteSync.isProjecting(file)) {
-            const note = await this.store.getFreshDocument(file);
-            if (!note.highlights.length && !note.comments.length) return;
-          }
-          if (await this.store.relocateMarkdown(file)) await this.refreshAnnotations();
-        } catch (error) {
-          console.error("yh-inklight: Markdown relocation failed", error);
-        }
+      this.app.vault.on("modify", (file) => {
+        if (!(file instanceof TFile) || file.extension !== "md") return;
+        this.store.invalidateRelocation(file);
+        window.clearTimeout(this.relocationTimers.get(file));
+        const path = file.path;
+        this.relocationTimers.set(file, window.setTimeout(() => {
+          this.relocationTimers.delete(file);
+          if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return;
+          void this.store.relocateMarkdown(file).then(changed => {
+            if (changed) return this.refreshAnnotations(file);
+          }).catch(error => console.error("yh-inklight: Markdown relocation failed", error));
+        }, 160));
       }),
     );
 
@@ -650,6 +655,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
 
     this.registerEvent(
       this.app.workspace.on("file-open", async (file) => {
+        this.clearRelocationTimers();
         this.store.cancelRelocations();
         if (file instanceof TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
           this.popover.hide();

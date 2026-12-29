@@ -47,6 +47,17 @@ function locate(source: string, original: TextAnchor, budget: FuzzyMatchBudget):
     delete anchor.pending;
     return { anchor, orphaned: false, confidence: 1 };
   }
+  // Tiny notes have a fixed, small cost. Don't lose a unique hit to a timer
+  // interruption between two indexOf calls; still charge the document cap.
+  if (source.length <= 1024 && budget.candidates && budget.reason === undefined) {
+    budget.candidates--;
+    const at = source.indexOf(quote);
+    if (at >= 0 && source.indexOf(quote, at + 1) < 0) {
+      const next = { ...original, ...makeAnchor(source, at, at + quote.length) };
+      delete next.pending;
+      return { anchor: next, orphaned: false, confidence: 1 };
+    }
+  }
   const result = bestQuote(source, anchor, budget);
   if (result === undefined) return missing(true);
   if (result === null) return missing();
@@ -96,15 +107,34 @@ export function bestQuote(source: string, anchor: TextAnchor, budget: FuzzyMatch
   return { startOffset: position, endOffset: position + quote.length, confidence: 1 };
 }
 
-export function relocateDocumentAnchors(source: string, document: FileAnnotationDocument): FileAnnotationDocument {
+export async function relocateDocumentAnchors(
+  source: string,
+  document: FileAnnotationDocument,
+  valid: () => boolean,
+  yieldThread: () => Promise<void> = () => new Promise(resolve => setTimeout(resolve, 0)),
+): Promise<FileAnnotationDocument | null> {
   const text = normalizeLineEndings(source);
   const budget = matchBudget();
-  const move = <T extends { anchor: TextAnchor; orphaned?: boolean }>(item: T): T => {
-    if (item.orphaned && !item.anchor.pending) return item;
-    const { anchor, orphaned } = locate(text, item.anchor, budget);
-    return { ...item, anchor, orphaned };
-  };
-  return { ...document, highlights: document.highlights.map(move), comments: document.comments.map(move) };
+  const highlights = document.highlights.slice(), comments = document.comments.slice();
+  let slice = performance.now(), count = 0;
+  // The search allowance is shared, including across yields. Exact offset hits
+  // remain cheap even after approximate search has been exhausted.
+  for (const items of [highlights, comments]) {
+    for (let i = 0; i < items.length; i++) {
+      if (count >= 128 || performance.now() - slice >= 6) {
+        await yieldThread();
+        if (!valid()) return null;
+        slice = performance.now();
+        count = 0;
+      }
+      count++;
+      const item = items[i];
+      if (item.orphaned && !item.anchor.pending) continue;
+      const { anchor, orphaned } = locate(text, item.anchor, budget);
+      if (anchor !== item.anchor || !!item.orphaned !== orphaned) items[i] = { ...item, anchor, orphaned };
+    }
+  }
+  return valid() ? { ...document, highlights, comments } : null;
 }
 
 function normalizeAnchor(anchor: TextAnchor): TextAnchor {

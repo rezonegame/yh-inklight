@@ -14,7 +14,7 @@ versions.json: Obsidian 版本到插件版本的发布映射。
 tsconfig.json: TypeScript 编译约束，收紧类型边界与构建目标。
 esbuild.config.mjs: 使用 Node 内置模块列表，将 main.ts 编译为 Obsidian 可加载产物。
 styles.css: 标注面板与阅读视图高亮样式。
-main.ts: 插件主入口，装配 sidecar store、CM6 extension、Markdown 选区菜单、PDF 单次意图与草稿保护、只读诊断、手动定位、批注与资料库独立左侧入口、sidebar、settings 与改名即时排队、Markdown 修订校验等 vault 事件；卸载保留视图布局，单条撤销复查来源并使用兼容的 DocumentFragment。
+main.ts: 插件主入口，装配 sidecar store、CM6 extension、Markdown 选区菜单、PDF 单次意图与草稿保护、只读诊断、手动定位、批注与资料库独立左侧入口、sidebar、settings 与改名即时排队、Markdown 修改合并与修订校验等 vault 事件；卸载保留视图布局，单条撤销复查来源并使用兼容的 DocumentFragment。
 README.md: 使用说明与非侵入式 sidecar 存储承诺。
 README.zh-CN.md: 完整中文说明与历史版本记录，供英文社区目录 README 链接。
 SUBMISSION_CHECKLIST.md: Obsidian Community 目录提交清单，核对发布材料、账号连接与自动审核。

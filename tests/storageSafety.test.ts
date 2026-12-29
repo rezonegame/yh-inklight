@@ -98,6 +98,32 @@ test("library lookup skips hashing books without sidecars", async () => {
   assert.equal(vault.adapter.files.has(store.toSidecarPath(vault.source.path)), false);
 });
 
+test("100 edits per plain, long, managed and empty Markdown do not hash or write even with an empty cache entry", async () => {
+  for (const name of ["plain", "long", "managed", "empty"]) {
+    const vault = new FakeVault(), file = vault.source;
+    file.path = name + ".md"; file.extension = "md";
+    const store = new AnnotationStore(createApp(vault) as never);
+    await store.initialize();
+    const sidecar = store.toSidecarPath(file.path);
+    if (name === "empty") vault.adapter.files.set(sidecar, JSON.stringify({filePath:file.path,highlights:[],comments:[]}));
+    let reads = 0, writes = 0;
+    vault.cachedRead = async () => { reads++; return name === "long" ? "a".repeat(100000) : "book"; };
+    const write = vault.adapter.write.bind(vault.adapter);
+    vault.adapter.write = async (path,data) => { writes++; await write(path,data); };
+    await store.getDocument(file);
+    for (let i = 0; i < 100; i++) assert.equal(await store.relocateMarkdown(file), false);
+    assert.deepEqual([reads,writes], [0,0]);
+    await store.addHighlight(file, mark);
+    const external = JSON.parse(vault.adapter.files.get(sidecar)!);
+    await store.removeAnnotation(file, "h");
+    assert.equal(await store.relocateMarkdown(file),false);
+    vault.adapter.files.set(sidecar,JSON.stringify(external));
+    vault.cachedRead = async () => "new book";
+    assert.equal(await store.relocateMarkdown(file), true);
+    assert.equal((await store.getFreshDocument(file)).highlights[0].anchor.startOffset,4);
+  }
+});
+
 test("closing a Markdown session invalidates 20 delayed saves", async () => {
   const { store, vault, file, adapter, sidecar } = await seeded("a.md");
   await store.addHighlight(file, mark);
@@ -653,11 +679,12 @@ for (const undo of [false, true]) {
     for (let i = 0; i < 100; i++) {
       const { vault, store, file } = await seeded("a.md");
       if (undo) await store.addHighlight(file, mark);
+      else await store.addHighlight(file, { ...mark, id: "existing" });
       const resume = await pausedSave(store, vault, "new book");
       if (undo) await store.removeAnnotation(file, "h");
       else await store.addHighlight(file, mark);
       assert.equal(await resume(), true);
-      assert.deepEqual((await store.getFreshDocument(file)).highlights.map(h => h.id), undo ? [] : ["h"]);
+      assert.deepEqual((await store.getFreshDocument(file)).highlights.map(h => h.id), undo ? [] : ["existing", "h"]);
       const cold = new AnnotationStore(createApp(vault) as never);
       await cold.initialize();
       assert.equal(!!await cold.findAnnotationTarget(file.path, "h"), !undo);

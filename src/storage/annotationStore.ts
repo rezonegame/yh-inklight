@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
- * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、修订校验、冲突重试、关联删除与写后核对、改名保护、结构校验、增量索引恢复、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
+ * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、空白 Markdown 零写入、修订校验、冲突重试、关联删除与写后核对、改名保护、结构校验、增量索引恢复、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
  * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据，PDF 新增写入前复查选区来源
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -151,10 +151,12 @@ export class AnnotationStore {
   }
 
   async getExistingDocument(file: TFile): Promise<FileAnnotationDocument | null> {
-    const cached = this.getCachedDocument(file.path);
-    if (cached) return cached;
-    if (!(await this.app.vault.adapter.exists(this.toSidecarPath(file.path)))) return null;
-    return this.getDocument(file);
+    const path = file.path;
+    const sidecar = this.toSidecarPath(path);
+    await this.documentWrites.get(sidecar);
+    if (this.unverified.has(sidecar)) await this.getDocument(file);
+    if (!(await this.app.vault.adapter.exists(sidecar))) return null;
+    return this.getFreshDocument(file);
   }
 
   // Diagnostics deliberately bypass getDocument, which may hash an unopened book.
@@ -282,6 +284,10 @@ export class AnnotationStore {
 
   private relocationSession = 0;
 
+  invalidateRelocation(file: TFile): void {
+    this.revisions.set(file, (this.revisions.get(file) ?? 0) + 1);
+  }
+
   cancelRelocations(): void {
     this.relocationSession++;
   }
@@ -294,13 +300,14 @@ export class AnnotationStore {
     this.revisions.set(file, generation);
     const valid = () => this.relocationSession === session && this.revisions.get(file) === generation && file.stat?.mtime === revision &&
       file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
-    const snapshot = await this.getDocument(file);
-    if (!valid()) return false;
+    const snapshot = await this.getExistingDocument(file);
+    if (!valid() || !snapshot || (!snapshot.highlights.length && !snapshot.comments.length)) return false;
     const source = await this.app.vault.cachedRead(file);
     if (!valid()) return false;
     const fileHash = await this.hashString(source);
     if (!valid()) return false;
-    const moved = relocateDocumentAnchors(source, snapshot);
+    const moved = await relocateDocumentAnchors(source, snapshot, valid);
+    if (!moved || !valid()) return false;
     const highlight = anchorPatches(snapshot.highlights, moved.highlights);
     const comment = anchorPatches(snapshot.comments, moved.comments);
     return this.enqueueDocument(path, async () => {
@@ -380,6 +387,10 @@ export class AnnotationStore {
         const { raw, disk } = await this.readSnapshot(file);
         if (!valid()) return null;
         const next = this.normalizeDocument(derive(disk), path);
+        if (!next.fileHash && file.extension === "md" && (next.highlights.length || next.comments.length)) {
+          next.fileHash = await this.hashFile(file);
+          if (!valid()) return null;
+        }
         validateSidecar(next);
         const content = JSON.stringify(next, null, 2);
         if (raw === null) {
@@ -958,7 +969,7 @@ export class AnnotationStore {
   private async createEmptyDocument(file: TFile): Promise<FileAnnotationDocument> {
     return {
       filePath: this.normalizeVaultPath(file.path),
-      fileHash: await this.hashFile(file),
+      fileHash: file.extension === "md" ? "" : await this.hashFile(file),
       lastModified: new Date().toISOString(),
       highlights: [],
       comments: [],
