@@ -17,6 +17,8 @@ export class ReadingLibraryView extends ItemView {
   private generation = 0;
   private readonly pending = new Set<TFile>();
   private updateTimer: number | null = null;
+  private unsubscribe?: () => void;
+  private closed = false;
   private entries: Array<{ file: TFile; item: ReadingLibraryItem }> = [];
   private query: ReadingLibraryQuery = { ...DEFAULT_READING_LIBRARY_QUERY };
   private resultsEl!: HTMLElement;
@@ -50,16 +52,21 @@ export class ReadingLibraryView extends ItemView {
   getIcon(): string { return "library"; }
 
   async onOpen(): Promise<void> {
+    this.closed = false;
     this.viewMode = this.readViewMode();
     this.buildShell();
-    this.registerEvent(this.app.vault.on("create", () => this.refresh()));
-    this.registerEvent(this.app.vault.on("delete", () => this.refresh()));
-    this.registerEvent(this.app.vault.on("rename", () => this.refresh()));
-    this.registerEvent(this.app.vault.on("modify", (file) => {
-      if (file instanceof TFile && (file.extension.toLowerCase() === "pdf"
-        || (SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(file.extension.toLowerCase()))) this.refresh();
+    const relevant = (ext: string) => ext === "pdf" || (SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(ext);
+    const filesChanged = (file: unknown) => {
+      if (!(file instanceof TFile) || relevant(file.extension.toLowerCase())) this.refresh();
+    };
+    this.registerEvent(this.app.vault.on("create", filesChanged));
+    this.registerEvent(this.app.vault.on("delete", filesChanged));
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      if (relevant(oldPath.split(".").pop()?.toLowerCase() ?? "")) this.refresh();
+      else filesChanged(file);
     }));
-    this.register(this.store.onSummaryChange(file => {
+    this.registerEvent(this.app.vault.on("modify", filesChanged));
+    this.unsubscribe = this.store.onSummaryChange(file => {
       if (file.extension === "md") return;
       this.pending.add(file);
       if (this.updateTimer !== null) return;
@@ -69,14 +76,20 @@ export class ReadingLibraryView extends ItemView {
         this.pending.clear();
         void this.updateEntries(files);
       }, 250);
-    }));
+    });
+    this.register(this.unsubscribe);
     await this.render();
   }
 
   async onClose(): Promise<void> {
+    this.closed = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.entries = [];
     this.generation++;
     this.pending.clear();
     if (this.updateTimer !== null) window.clearTimeout(this.updateTimer);
+    this.updateTimer = null;
     this.observer?.disconnect();
     window.clearTimeout(this.searchTimer);
     this.coverGeneration++;
@@ -89,6 +102,7 @@ export class ReadingLibraryView extends ItemView {
   }
 
   refresh(delay = 150): void {
+    if (this.closed) return;
     if (this.renderTimer !== null && delay > 150) return;
     if (this.renderTimer !== null) window.clearTimeout(this.renderTimer);
     this.renderTimer = window.setTimeout(() => {
@@ -331,7 +345,10 @@ export class ReadingLibraryView extends ItemView {
       const url = URL.createObjectURL(blob);
       this.objectUrls.add(url);
       const image = element.createEl("img", { attr: { alt: "" } });
-      image.onload = () => element.addClass("has-image");
+      image.onload = () => {
+        if (generation === this.coverGeneration) element.addClass("has-image");
+        if (this.objectUrls.delete(url)) URL.revokeObjectURL(url);
+      };
       image.onerror = () => {
         element.removeClass("has-image");
         image.remove();

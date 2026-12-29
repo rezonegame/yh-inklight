@@ -111,7 +111,7 @@ export async function relocateDocumentAnchors(
   source: string,
   document: FileAnnotationDocument,
   valid: () => boolean,
-  yieldThread: () => Promise<void> = () => new Promise(resolve => setTimeout(resolve, 0)),
+  yieldThread: () => Promise<void> = () => new Promise(resolve => (typeof window === "undefined" ? globalThis : window).setTimeout(resolve, 0)),
 ): Promise<FileAnnotationDocument | null> {
   const text = normalizeLineEndings(source);
   const budget = matchBudget();

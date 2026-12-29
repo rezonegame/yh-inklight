@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian ItemView、AnnotationStore 数据与插件主类回调
  * [OUTPUT]: 对外提供 AnnotationSidebarView，将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示；编辑与删除保留原始基准，菜单明示删除范围
- * [POS]: 右侧 Leaf 总览与资料库切换；来源保持、派生卡片缓存、分页与移动抽屉交互，过期异步查询不可回写
+ * [POS]: 右侧 Leaf 按来源刷新；来源保持、派生卡片缓存、分页与移动抽屉交互，过期异步查询不可回写
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -190,6 +190,12 @@ export class AnnotationSidebarView extends ItemView {
     if (this.sourcePath === path && this.annotationScope === "current" && path.toLowerCase().endsWith(".epub")) {
       this.requestRender();
     }
+  }
+
+  refreshSource(path?: string): void {
+    if (path && this.annotationScope === "current" && path !== this.sourcePath) return;
+    this.cardCache = null;
+    this.requestRender();
   }
 
   requestRender(): void {
@@ -909,7 +915,7 @@ export class AnnotationSidebarView extends ItemView {
 
     const saveContent = async (): Promise<void> => {
       await this.saveCardContent(file, cardData, textarea.value, tagSelect.value);
-      await this.plugin.refreshAnnotations();
+      await this.plugin.refreshAnnotations(file);
     };
 
     save.onclick = () => {

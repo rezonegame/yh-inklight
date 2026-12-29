@@ -1,4 +1,4 @@
-/** Device-local cover cache; never writes to the Vault or reads book contents. */
+/** Device-local cover cache with a terminal close and keyed lookups; never writes to the Vault or reads book contents. */
 const DATABASE_NAME = "yh-inklight-local-v1";
 const STORE_NAME = "book-covers";
 const MAX_COVERS = 100;
@@ -87,12 +87,13 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 
 export class BookCoverCache {
   private databasePromise: Promise<IDBDatabase> | null = null;
+  private closed = false;
   private warned = false;
 
   constructor(private readonly vaultKey: string, private readonly factory: IDBFactory | null) {}
 
   private async database(): Promise<IDBDatabase> {
-    if (!this.factory) throw new Error("IndexedDB unavailable");
+    if (this.closed || !this.factory) throw new Error("IndexedDB unavailable");
     if (!this.databasePromise) {
       this.databasePromise = new Promise((resolve, reject) => {
         const request = this.factory!.open(DATABASE_NAME, 1);
@@ -101,7 +102,12 @@ export class BookCoverCache {
             request.result.createObjectStore(STORE_NAME, { keyPath: "key" });
           }
         };
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+          const db = request.result;
+          db.onversionchange = () => { db.close(); this.databasePromise = null; };
+          if (this.closed) db.close();
+          resolve(db);
+        };
         request.onerror = () => reject(request.error);
         request.onblocked = () => reject(new Error("IndexedDB open blocked"));
       });
@@ -140,10 +146,11 @@ export class BookCoverCache {
       const transaction = database.transaction(STORE_NAME, "readwrite");
       const done = transactionDone(transaction);
       const store = transaction.objectStore(STORE_NAME);
-      const all = await requestResult(store.getAll() as IDBRequest<CoverRecord[]>);
       const requested = new Map(files.map(({ path, mtime }) => [coverCacheKey(this.vaultKey, path), { path, mtime }]));
       const now = Date.now();
-      for (const record of all) {
+      const records = await Promise.all(Array.from(requested.keys(), key => requestResult(store.get(key) as IDBRequest<CoverRecord | undefined>)));
+      for (const record of records) {
+        if (!record) continue;
         const file = requested.get(record.key);
         if (!file) continue;
         if (!coverIsUsable(record, file.mtime)) {
@@ -190,13 +197,14 @@ export class BookCoverCache {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     if (!this.databasePromise) return;
     try { (await this.databasePromise).close(); } catch { /* already unavailable */ }
     this.databasePromise = null;
   }
 
   private warn(error: unknown): void {
-    if (this.warned) return;
+    if (this.warned || this.closed) return;
     this.warned = true;
     console.warn("yh-inklight: local cover cache unavailable; using placeholders", error);
   }

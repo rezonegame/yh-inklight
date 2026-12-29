@@ -485,6 +485,31 @@ async function libraryTests(capture?: (name: string) => Promise<void>) {
   while (more.isConnected && root.querySelectorAll(".bookshelf-item").length < 301) more.click();
   assert(root.querySelectorAll(".bookshelf-item").length === 301, "incomplete list");
   await view.onClose();
+  let subscriptions = 0, scans = 0;
+  const memory = () => (performance as any).memory?.usedJSHeapSize;
+  const before = memory();
+  for (let i=0;i<30;i++) {
+    const listeners = new Set<Function>();
+    const vault = {
+      getFiles: () => { scans++; return []; },
+      on: (_name:string, fn:Function) => { subscriptions++; listeners.add(fn); return () => subscriptions--; },
+    };
+    const store = {onSummaryChange(fn:Function) { listeners.add(fn); return () => listeners.delete(fn); }};
+    const panel:any = new ReadingLibraryView({app:{vault},containerEl:root} as any,store as any,
+      ()=>{},()=>{},()=>({} as any),()=>true,{} as any,"fixture");
+    panel.contentEl=root;
+    await panel.onOpen();
+    const file=Object.assign(new TFile(),{path:"abc.md",extension:"md"});
+    for (const listener of listeners) listener(file,file.path);
+    assert(panel.renderTimer===null && panel.updateTimer===null,"unrelated markdown scheduled library work");
+    panel.objectUrls.add(URL.createObjectURL(new Blob(["test"])));
+    panel.refresh();
+    await panel.onClose(); panel.unload();
+    assert(!panel.entries.length && !panel.objectUrls.size && !subscriptions && !panel.cleanups.length &&
+      panel.renderTimer===null && panel.updateTimer===null,"library retained state after close");
+  }
+  assert(scans===30,"unexpected background library scan");
+  metrics.libraryCycles = {before,after:memory(),subscriptions,scans};
   root.remove();
 }
 

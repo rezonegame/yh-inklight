@@ -7974,7 +7974,7 @@ function bestQuote(source, anchor, budget) {
   if (runner >= 0 && (best < 0.4 || best - runner < 0.15)) return null;
   return { startOffset: position, endOffset: position + quote.length, confidence: 1 };
 }
-async function relocateDocumentAnchors(source, document2, valid, yieldThread = () => new Promise((resolve) => setTimeout(resolve, 0))) {
+async function relocateDocumentAnchors(source, document2, valid, yieldThread = () => new Promise((resolve) => (typeof window === "undefined" ? globalThis : window).setTimeout(resolve, 0))) {
   const text2 = normalizeLineEndings(source);
   const budget = matchBudget();
   const highlights = document2.highlights.slice(), comments = document2.comments.slice();
@@ -8253,12 +8253,12 @@ function createHighlightExtension(options) {
         this.version = -1;
         this.path = this.filePath();
         this.decorations = this.buildDecorations();
-        this.version = options.getVersion();
+        this.version = options.getVersion(this.path ?? "");
         this.captureSelection();
       }
       update(update) {
-        const nextVersion = options.getVersion();
         const path = this.filePath();
+        const nextVersion = options.getVersion(path ?? "");
         if (this.path !== path || this.version !== nextVersion) {
           this.path = path;
           this.version = nextVersion;
@@ -12493,6 +12493,11 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       this.requestRender();
     }
   }
+  refreshSource(path) {
+    if (path && this.annotationScope === "current" && path !== this.sourcePath) return;
+    this.cardCache = null;
+    this.requestRender();
+  }
   requestRender() {
     if (this.closed) return;
     if (this.renderTimer !== null) {
@@ -13141,7 +13146,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     const saveContent = async () => {
       await this.saveCardContent(file, cardData, textarea.value, tagSelect.value);
-      await this.plugin.refreshAnnotations();
+      await this.plugin.refreshAnnotations(file);
     };
     save.onclick = () => {
       void saveContent();
@@ -15152,10 +15157,11 @@ var BookCoverCache = class {
     this.vaultKey = vaultKey;
     this.factory = factory;
     this.databasePromise = null;
+    this.closed = false;
     this.warned = false;
   }
   async database() {
-    if (!this.factory) throw new Error("IndexedDB unavailable");
+    if (this.closed || !this.factory) throw new Error("IndexedDB unavailable");
     if (!this.databasePromise) {
       this.databasePromise = new Promise((resolve, reject) => {
         const request = this.factory.open(DATABASE_NAME, 1);
@@ -15164,7 +15170,15 @@ var BookCoverCache = class {
             request.result.createObjectStore(STORE_NAME, { keyPath: "key" });
           }
         };
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+          const db = request.result;
+          db.onversionchange = () => {
+            db.close();
+            this.databasePromise = null;
+          };
+          if (this.closed) db.close();
+          resolve(db);
+        };
         request.onerror = () => reject(request.error);
         request.onblocked = () => reject(new Error("IndexedDB open blocked"));
       });
@@ -15204,10 +15218,11 @@ var BookCoverCache = class {
       const transaction = database.transaction(STORE_NAME, "readwrite");
       const done = transactionDone(transaction);
       const store = transaction.objectStore(STORE_NAME);
-      const all = await requestResult(store.getAll());
       const requested = new Map(files.map(({ path, mtime }) => [coverCacheKey(this.vaultKey, path), { path, mtime }]));
       const now = Date.now();
-      for (const record of all) {
+      const records2 = await Promise.all(Array.from(requested.keys(), (key) => requestResult(store.get(key))));
+      for (const record of records2) {
+        if (!record) continue;
         const file = requested.get(record.key);
         if (!file) continue;
         if (!coverIsUsable(record, file.mtime)) {
@@ -15251,6 +15266,7 @@ var BookCoverCache = class {
     }
   }
   async close() {
+    this.closed = true;
     if (!this.databasePromise) return;
     try {
       (await this.databasePromise).close();
@@ -15259,7 +15275,7 @@ var BookCoverCache = class {
     this.databasePromise = null;
   }
   warn(error) {
-    if (this.warned) return;
+    if (this.warned || this.closed) return;
     this.warned = true;
     console.warn("yh-inklight: local cover cache unavailable; using placeholders", error);
   }
@@ -15328,6 +15344,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     this.contextMenuDismissTimer = null;
     this.resizeRestoreTimer = null;
     this.resizeObserver = null;
+    this.annotationsDirty = false;
     this.restoreAnchor = "";
     /**
      * 销毁当前浮动上下文菜单。
@@ -15730,9 +15747,6 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     }
     this.renderTocList();
   }
-  refreshAnnotationsFromStore() {
-    this.refreshRenditionAnnotations();
-  }
   /**
    * 渲染目录列表，点击条目跳转到对应章节。
    */
@@ -15962,7 +15976,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     try {
       await this.store.addEpubHighlight(this.file, annotation);
       this.renderAnnotationOnRendition(annotation);
-      this.refreshAnnotations();
+      if (this.file) this.refreshAnnotations(this.file);
       this.offerAnnotationUndo(this.file, annotation.id, "\u9AD8\u4EAE");
     } catch (error) {
       console.error("yh-inklight: EPUB highlight creation failed", error);
@@ -16014,7 +16028,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
         try {
           await this.store.addEpubComment(this.file, annotation);
           this.renderAnnotationOnRendition(annotation);
-          this.refreshAnnotations();
+          if (this.file) this.refreshAnnotations(this.file);
           this.offerAnnotationUndo(this.file, annotation.id, "\u6279\u6CE8");
         } catch (error) {
           console.error("yh-inklight: EPUB comment creation failed", error);
@@ -16078,7 +16092,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
         this.removeFoliateAnnotation(annotation);
       }
       this.refreshRenditionAnnotations();
-      this.refreshAnnotations();
+      if (this.file) this.refreshAnnotations(this.file);
       new import_obsidian20.Notice("\u6807\u6CE8\u5DF2\u5220\u9664");
     } catch (error) {
       console.error("yh-inklight: EPUB annotation deletion failed", error);
@@ -16390,7 +16404,10 @@ var EpubReaderView = class extends import_obsidian20.FileView {
   startReadingTimeTracker() {
     const doc = this.containerEl.ownerDocument;
     const win = doc.defaultView ?? window;
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.updateActivity()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+      this.updateActivity();
+      if (this.annotationsDirty && this.app.workspace.activeLeaf === this.leaf) this.refreshExternalAnnotations();
+    }));
     this.registerDomEvent(doc, "visibilitychange", () => this.updateActivity());
     this.registerDomEvent(win, "blur", () => this.updateActivity(false));
     this.registerDomEvent(win, "focus", () => this.updateActivity());
@@ -16434,6 +16451,11 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * 重新从 sidecar 读取标注并重绘 foliate 高亮层，保留当前目录和搜索状态。
    */
   refreshExternalAnnotations() {
+    if (!this.containerEl.getClientRects().length && this.app.workspace.activeLeaf !== this.leaf) {
+      this.annotationsDirty = true;
+      return;
+    }
+    this.annotationsDirty = false;
     if (!this.file || !this.foliateView) {
       return;
     }
@@ -16458,6 +16480,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * 销毁 foliate-view 实例，释放资源。
    */
   destroyRendition() {
+    this.annotationsDirty = false;
     this.resizeObserver?.disconnect();
     this.currentCfi = this.currentHref = this.currentChapter = "";
     this.currentSectionIndex = this.currentPercent = 0;
@@ -16723,6 +16746,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     this.generation = 0;
     this.pending = /* @__PURE__ */ new Set();
     this.updateTimer = null;
+    this.closed = false;
     this.entries = [];
     this.query = { ...DEFAULT_READING_LIBRARY_QUERY };
     this.viewMode = "list";
@@ -16741,15 +16765,21 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     return "library";
   }
   async onOpen() {
+    this.closed = false;
     this.viewMode = this.readViewMode();
     this.buildShell();
-    this.registerEvent(this.app.vault.on("create", () => this.refresh()));
-    this.registerEvent(this.app.vault.on("delete", () => this.refresh()));
-    this.registerEvent(this.app.vault.on("rename", () => this.refresh()));
-    this.registerEvent(this.app.vault.on("modify", (file) => {
-      if (file instanceof import_obsidian21.TFile && (file.extension.toLowerCase() === "pdf" || SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase()))) this.refresh();
+    const relevant = (ext) => ext === "pdf" || SUPPORTED_BOOK_EXTENSIONS.includes(ext);
+    const filesChanged = (file) => {
+      if (!(file instanceof import_obsidian21.TFile) || relevant(file.extension.toLowerCase())) this.refresh();
+    };
+    this.registerEvent(this.app.vault.on("create", filesChanged));
+    this.registerEvent(this.app.vault.on("delete", filesChanged));
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      if (relevant(oldPath.split(".").pop()?.toLowerCase() ?? "")) this.refresh();
+      else filesChanged(file);
     }));
-    this.register(this.store.onSummaryChange((file) => {
+    this.registerEvent(this.app.vault.on("modify", filesChanged));
+    this.unsubscribe = this.store.onSummaryChange((file) => {
       if (file.extension === "md") return;
       this.pending.add(file);
       if (this.updateTimer !== null) return;
@@ -16759,13 +16789,19 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
         this.pending.clear();
         void this.updateEntries(files);
       }, 250);
-    }));
+    });
+    this.register(this.unsubscribe);
     await this.render();
   }
   async onClose() {
+    this.closed = true;
+    this.unsubscribe?.();
+    this.unsubscribe = void 0;
+    this.entries = [];
     this.generation++;
     this.pending.clear();
     if (this.updateTimer !== null) window.clearTimeout(this.updateTimer);
+    this.updateTimer = null;
     this.observer?.disconnect();
     window.clearTimeout(this.searchTimer);
     this.coverGeneration++;
@@ -16777,6 +16813,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     this.contentEl.empty();
   }
   refresh(delay = 150) {
+    if (this.closed) return;
     if (this.renderTimer !== null && delay > 150) return;
     if (this.renderTimer !== null) window.clearTimeout(this.renderTimer);
     this.renderTimer = window.setTimeout(() => {
@@ -17042,7 +17079,10 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
       const url = URL.createObjectURL(blob);
       this.objectUrls.add(url);
       const image = element.createEl("img", { attr: { alt: "" } });
-      image.onload = () => element.addClass("has-image");
+      image.onload = () => {
+        if (generation === this.coverGeneration) element.addClass("has-image");
+        if (this.objectUrls.delete(url)) URL.revokeObjectURL(url);
+      };
       image.onerror = () => {
         element.removeClass("has-image");
         image.remove();
@@ -17519,6 +17559,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.lastOpenedReadingNote = null;
     this.lastSelection = null;
     this.annotationUndo = null;
+    this.markVersions = /* @__PURE__ */ new Map();
     this.relocationTimers = /* @__PURE__ */ new Map();
   }
   async onload() {
@@ -17557,7 +17598,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
         leaf,
         this.store,
         this.settings,
-        () => this.refreshAnnotations(),
+        (file) => void this.refreshAnnotations(file),
         (file, annotationId, label) => this.offerAnnotationUndo(file, annotationId, label),
         () => this.getEpubReadingProfile(),
         (profile) => this.updateEpubReadingProfile(profile),
@@ -17593,7 +17634,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.registerEditorExtension([
       createHighlightExtension({
         getDocument: (filePath) => this.store.getCachedDocument(filePath),
-        getVersion: () => this.store.version,
+        getVersion: (path) => this.markVersions.get(path) ?? 0,
         rememberSelection: (filePath, startOffset, endOffset, selectedText) => {
           this.lastSelection = { filePath, startOffset, endOffset, selectedText };
         }
@@ -17617,21 +17658,21 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
       getCachedDocument: (filePath) => this.store.getCachedDocument(filePath),
       addHighlight: async (file, highlight, valid) => {
         await this.store.addPdfHighlight(file, highlight, valid);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
         this.offerAnnotationUndo(file, highlight.id, "\u9AD8\u4EAE");
       },
       addComment: async (file, comment, valid) => {
         await this.store.addPdfComment(file, comment, valid);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
         this.offerAnnotationUndo(file, comment.id, "\u6279\u6CE8");
       },
       updateComment: async (file, comment) => {
         await this.store.updatePdfComment(file, comment);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
       },
       deleteAnnotation: async (file, annotationId) => {
         await this.store.removeAnnotation(file, annotationId);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
       },
       saveProgress: async (file, progress) => {
         await this.store.savePdfProgress(file, progress);
@@ -17674,6 +17715,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
   }
   onunload() {
     this.clearRelocationTimers();
+    this.clearAnnotationUndo();
     this.store?.cancelRelocations();
     this.health?.close();
     this.repair?.dispose();
@@ -17722,12 +17764,12 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
       return;
     }
     if (this.epubDeviceProfileStore.setProfile(normalized)) {
-      await this.refreshAnnotations();
+      this.refreshReadingSettings();
     }
   }
   async resetEpubReadingProfile() {
     if (this.epubDeviceProfileStore?.resetCurrentProfile()) {
-      await this.refreshAnnotations();
+      this.refreshReadingSettings();
     }
     return this.getEpubReadingProfile();
   }
@@ -17762,31 +17804,37 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
       }
     }
   }
+  refreshReadingSettings() {
+    for (const { view } of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
+      if (view instanceof EpubReaderView) view.refreshExternalSettings();
+    }
+    for (const { view } of this.app.workspace.getLeavesOfType(EPUB_BOOKSHELF_VIEW_TYPE)) {
+      if (view instanceof ReadingLibraryView) view.refresh();
+    }
+  }
   async refreshAnnotations(changedFile) {
-    if (changedFile?.extension === "pdf") this.pdfLayer.refresh();
-    this.app.workspace.updateOptions();
-    for (const leaf of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
-      const view = leaf.view;
-      if (view instanceof AnnotationSidebarView) {
-        view.requestRender();
-      }
+    for (const { view } of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
+      if (view instanceof AnnotationSidebarView) view.refreshSource(changedFile?.path);
     }
-    for (const leaf of this.app.workspace.getLeavesOfType(EPUB_BOOKSHELF_VIEW_TYPE)) {
-      const view = leaf.view;
-      if (view instanceof ReadingLibraryView) {
-        view.refresh();
-      }
+    if (!changedFile) {
+      this.refreshReadingSettings();
+      return;
     }
-    for (const leaf of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
-      const view = leaf.view;
-      if (view instanceof EpubReaderView) {
-        view.refreshExternalAnnotations();
-        view.refreshExternalSettings();
-      }
+    if (changedFile.extension === "md") {
+      const open = new Set(this.app.workspace.getLeavesOfType("markdown").map((leaf) => leaf.view.file?.path));
+      for (const path of this.markVersions.keys()) if (!open.has(path)) this.markVersions.delete(path);
+      if (!open.has(changedFile.path)) return;
+      this.markVersions.set(changedFile.path, (this.markVersions.get(changedFile.path) ?? 0) + 1);
+      this.app.workspace.updateOptions();
+      await this.refreshActiveReadingViewHighlights(changedFile.path);
+      return;
     }
-    const activeFile = changedFile ?? this.app.workspace.getActiveFile();
-    if (activeFile && activeFile.extension === "md") {
-      await this.refreshActiveReadingViewHighlights(activeFile.path);
+    if (changedFile.extension === "pdf") {
+      if (this.pdfLayer.getActiveFile() === changedFile) this.pdfLayer.refresh();
+      return;
+    }
+    for (const { view } of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
+      if (view instanceof EpubReaderView && view.file?.path === changedFile.path) view.refreshExternalAnnotations();
     }
   }
   /** 跳转到 PDF 指定页（侧栏批注卡片和深链回跳共用）。 */
@@ -18015,7 +18063,7 @@ ${lines.slice(0, 8).join("\n")}`);
           if (this.lastOpenedReadingNote?.sourcePath === oldPath) {
             this.lastOpenedReadingNote.sourcePath = destination;
           }
-          if (file.path === destination) await this.refreshAnnotations();
+          if (file.path === destination) await this.refreshAnnotations(file);
         } catch (error) {
           console.error("yh-inklight: file rename migration failed", error);
           new import_obsidian25.Notice("\u6279\u6CE8\u8FC1\u79FB\u672A\u5B8C\u6210\uFF0C\u8BF7\u5907\u4EFD .obsidian-annotations \u5E76\u6838\u5BF9\u6765\u6E90\u4E0E\u9605\u8BFB\u7B14\u8BB0", 8e3);
@@ -18029,7 +18077,7 @@ ${lines.slice(0, 8).join("\n")}`);
         if (file instanceof import_obsidian25.TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
           this.popover.hide();
           await this.store.getDocument(file);
-          await this.refreshAnnotations();
+          await this.refreshAnnotations(file);
         }
       })
     );
@@ -18191,8 +18239,7 @@ ${lines.slice(0, 8).join("\n")}`);
       return;
     }
     try {
-      await this.refreshAnnotationPresentation(file);
-      await this.refreshAnnotations();
+      await this.refreshAnnotations(file);
       new import_obsidian25.Notice(`\u5DF2\u64A4\u9500${pending2.label}`);
     } catch {
       new import_obsidian25.Notice("\u64A4\u9500\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u5237\u65B0\u6279\u6CE8\u89C6\u56FE\u3002");
@@ -18205,24 +18252,6 @@ ${lines.slice(0, 8).join("\n")}`);
     window.clearTimeout(this.annotationUndo.timer);
     this.annotationUndo.notice.hide();
     this.annotationUndo = null;
-  }
-  async refreshAnnotationPresentation(file) {
-    if (file.extension === "md") {
-      await this.refreshActiveReadingViewHighlights(file.path);
-      return;
-    }
-    if (file.extension === "pdf") {
-      this.pdfLayer.refresh();
-      return;
-    }
-    if (SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase())) {
-      for (const leaf of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
-        const view = leaf.view;
-        if (view instanceof EpubReaderView && view.file?.path === file.path) {
-          view.refreshAnnotationsFromStore();
-        }
-      }
-    }
   }
   async resolveSelection() {
     const editor = this.activeEditor();

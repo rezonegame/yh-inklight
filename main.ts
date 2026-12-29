@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
- * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位及按文件合并修订后重定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
+ * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，按来源投影、装配健康检查、Markdown 手动定位及按文件合并修订后重定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
  * [POS]: 插件装配根，协调模块，PDF 评论在开窗前锁定来源，不修改用户 Markdown 原文；撤销只针对原文件的单条记录，通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -141,7 +141,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         leaf,
         this.store,
         this.settings,
-        () => this.refreshAnnotations(),
+        (file) => void this.refreshAnnotations(file),
         (file, annotationId, label) => this.offerAnnotationUndo(file, annotationId, label),
         () => this.getEpubReadingProfile(),
         (profile) => this.updateEpubReadingProfile(profile),
@@ -181,7 +181,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     this.registerEditorExtension([
       createHighlightExtension({
         getDocument: (filePath) => this.store.getCachedDocument(filePath),
-        getVersion: () => this.store.version,
+        getVersion: path => this.markVersions.get(path) ?? 0,
         rememberSelection: (filePath, startOffset, endOffset, selectedText) => {
           this.lastSelection = { filePath, startOffset, endOffset, selectedText };
         },
@@ -206,21 +206,21 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       getCachedDocument: (filePath) => this.store.getCachedDocument(filePath),
       addHighlight: async (file, highlight, valid) => {
         await this.store.addPdfHighlight(file, highlight, valid);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
         this.offerAnnotationUndo(file, highlight.id, "高亮");
       },
       addComment: async (file, comment, valid) => {
         await this.store.addPdfComment(file, comment, valid);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
         this.offerAnnotationUndo(file, comment.id, "批注");
       },
       updateComment: async (file, comment) => {
         await this.store.updatePdfComment(file, comment);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
       },
       deleteAnnotation: async (file, annotationId) => {
         await this.store.removeAnnotation(file, annotationId);
-        await this.refreshAnnotations();
+        await this.refreshAnnotations(file);
       },
       saveProgress: async (file, progress) => {
         await this.store.savePdfProgress(file, progress);
@@ -268,6 +268,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
 
   onunload(): void {
     this.clearRelocationTimers();
+    this.clearAnnotationUndo();
     this.store?.cancelRelocations();
     this.health?.close();
     this.repair?.dispose();
@@ -326,13 +327,13 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       return;
     }
     if (this.epubDeviceProfileStore.setProfile(normalized)) {
-      await this.refreshAnnotations();
+      this.refreshReadingSettings();
     }
   }
 
   async resetEpubReadingProfile(): Promise<EpubReadingProfile> {
     if (this.epubDeviceProfileStore?.resetCurrentProfile()) {
-      await this.refreshAnnotations();
+      this.refreshReadingSettings();
     }
     return this.getEpubReadingProfile();
   }
@@ -368,34 +369,40 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     }
   }
 
+  private readonly markVersions = new Map<string, number>();
+
+  private refreshReadingSettings(): void {
+    for (const { view } of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
+      if (view instanceof EpubReaderView) view.refreshExternalSettings();
+    }
+    for (const { view } of this.app.workspace.getLeavesOfType(EPUB_BOOKSHELF_VIEW_TYPE)) {
+      if (view instanceof ReadingLibraryView) view.refresh();
+    }
+  }
+
   async refreshAnnotations(changedFile?: TFile): Promise<void> {
-    if (changedFile?.extension === "pdf") this.pdfLayer.refresh();
-    this.app.workspace.updateOptions();
-    for (const leaf of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
-      const view = leaf.view;
-      if (view instanceof AnnotationSidebarView) {
-        view.requestRender();
-      }
+    for (const { view } of this.app.workspace.getLeavesOfType(ANNOTATION_SIDEBAR_VIEW)) {
+      if (view instanceof AnnotationSidebarView) view.refreshSource(changedFile?.path);
     }
-    for (const leaf of this.app.workspace.getLeavesOfType(EPUB_BOOKSHELF_VIEW_TYPE)) {
-      const view = leaf.view;
-      if (view instanceof ReadingLibraryView) {
-        view.refresh();
-      }
+    if (!changedFile) {
+      this.refreshReadingSettings();
+      return;
     }
-    // 从墨光批注侧栏删除/编辑 EPUB 标注后，刷新打开的 EpubReaderView 高亮层
-    for (const leaf of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
-      const view = leaf.view;
-      if (view instanceof EpubReaderView) {
-        view.refreshExternalAnnotations();
-        view.refreshExternalSettings();
-      }
+    if (changedFile.extension === "md") {
+      const open = new Set(this.app.workspace.getLeavesOfType("markdown").map(leaf => (leaf.view as MarkdownView).file?.path));
+      for (const path of this.markVersions.keys()) if (!open.has(path)) this.markVersions.delete(path);
+      if (!open.has(changedFile.path)) return;
+      this.markVersions.set(changedFile.path, (this.markVersions.get(changedFile.path) ?? 0) + 1);
+      this.app.workspace.updateOptions();
+      await this.refreshActiveReadingViewHighlights(changedFile.path);
+      return;
     }
-    // 刷新 Markdown 阅读视图高亮：从侧栏删除/编辑 MD 批注后，阅读区高亮 DOM 也需同步移除。
-    // 只刷新当前活动 markdown 文件以控制开销（其余文件在切到时由 active-leaf-change 兜底）。
-    const activeFile = changedFile ?? this.app.workspace.getActiveFile();
-    if (activeFile && activeFile.extension === "md") {
-      await this.refreshActiveReadingViewHighlights(activeFile.path);
+    if (changedFile.extension === "pdf") {
+      if (this.pdfLayer.getActiveFile() === changedFile) this.pdfLayer.refresh();
+      return;
+    }
+    for (const { view } of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
+      if (view instanceof EpubReaderView && view.file?.path === changedFile.path) view.refreshExternalAnnotations();
     }
   }
 
@@ -646,7 +653,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
           if (this.lastOpenedReadingNote?.sourcePath === oldPath) {
             this.lastOpenedReadingNote.sourcePath = destination;
           }
-          if (file.path === destination) await this.refreshAnnotations();
+          if (file.path === destination) await this.refreshAnnotations(file);
         } catch (error) {
           console.error("yh-inklight: file rename migration failed", error);
           new Notice("批注迁移未完成，请备份 .obsidian-annotations 并核对来源与阅读笔记", 8000);
@@ -661,7 +668,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         if (file instanceof TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
           this.popover.hide();
           await this.store.getDocument(file);
-          await this.refreshAnnotations();
+          await this.refreshAnnotations(file);
         }
       }),
     );
@@ -838,8 +845,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       return;
     }
     try {
-      await this.refreshAnnotationPresentation(file);
-      await this.refreshAnnotations();
+      await this.refreshAnnotations(file);
       new Notice(`已撤销${pending.label}`);
     } catch {
       new Notice("撤销已保存，请刷新批注视图。");
@@ -854,27 +860,6 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     window.clearTimeout(this.annotationUndo.timer);
     this.annotationUndo.notice.hide();
     this.annotationUndo = null;
-  }
-
-  private async refreshAnnotationPresentation(file: TFile): Promise<void> {
-    if (file.extension === "md") {
-      await this.refreshActiveReadingViewHighlights(file.path);
-      return;
-    }
-
-    if (file.extension === "pdf") {
-      this.pdfLayer.refresh();
-      return;
-    }
-
-    if ((SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(file.extension.toLowerCase())) {
-      for (const leaf of this.app.workspace.getLeavesOfType(EPUB_READER_VIEW_TYPE)) {
-        const view = leaf.view;
-        if (view instanceof EpubReaderView && view.file?.path === file.path) {
-          view.refreshAnnotationsFromStore();
-        }
-      }
-    }
   }
 
   private async resolveSelection(): Promise<SelectionSnapshot | null> {

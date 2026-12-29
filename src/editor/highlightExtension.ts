@@ -14,7 +14,7 @@ import { highlightBackground } from "./highlightColors";
 
 interface HighlightExtensionOptions {
   getDocument: (filePath: string) => FileAnnotationDocument | null;
-  getVersion: () => number;
+  getVersion: (path: string) => number;
   rememberSelection: (filePath: string, startOffset: number, endOffset: number, text: string) => void;
 }
 
@@ -28,13 +28,13 @@ export function createHighlightExtension(options: HighlightExtensionOptions) {
       constructor(private readonly view: EditorView) {
         this.path = this.filePath();
         this.decorations = this.buildDecorations();
-        this.version = options.getVersion();
+        this.version = options.getVersion(this.path ?? "");
         this.captureSelection();
       }
 
       update(update: ViewUpdate): void {
-        const nextVersion = options.getVersion();
         const path = this.filePath();
+        const nextVersion = options.getVersion(path ?? "");
         if (this.path !== path || this.version !== nextVersion) {
           this.path = path;
           this.version = nextVersion;

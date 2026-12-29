@@ -123,7 +123,7 @@ export class EpubReaderView extends FileView {
 	private readonly store: AnnotationStore;
 	private readonly pluginSettings: AnnotationPluginSettings;
 	private readonly themeManager: EpubThemeManager;
-	private readonly refreshAnnotations: () => void;
+	private readonly refreshAnnotations: (file: TFile) => void;
 	private readonly offerAnnotationUndo: (file: TFile, annotationId: string, label: string) => void;
 	private readonly getReadingProfile: () => EpubReadingProfile;
 	private readonly saveReadingProfile: (profile: EpubReadingProfile) => Promise<void>;
@@ -230,7 +230,7 @@ export class EpubReaderView extends FileView {
 		leaf: WorkspaceLeaf,
 		store: AnnotationStore,
 		settings: AnnotationPluginSettings,
-		refreshAnnotations: () => void,
+		refreshAnnotations: (file: TFile) => void,
 		offerAnnotationUndo: (file: TFile, annotationId: string, label: string) => void,
 		getReadingProfile: () => EpubReadingProfile,
 		saveReadingProfile: (profile: EpubReadingProfile) => Promise<void>,
@@ -622,9 +622,7 @@ export class EpubReaderView extends FileView {
 		this.renderTocList();
 	}
 
-	refreshAnnotationsFromStore(): void {
-		this.refreshRenditionAnnotations();
-	}
+	private annotationsDirty = false;
 
 	/**
 	 * 渲染目录列表，点击条目跳转到对应章节。
@@ -885,7 +883,7 @@ export class EpubReaderView extends FileView {
 		try {
 			await this.store.addEpubHighlight(this.file, annotation);
 			this.renderAnnotationOnRendition(annotation);
-			this.refreshAnnotations();
+			if (this.file) this.refreshAnnotations(this.file);
 			this.offerAnnotationUndo(this.file, annotation.id, "高亮");
 		} catch (error) {
 			console.error("yh-inklight: EPUB highlight creation failed", error);
@@ -941,7 +939,7 @@ export class EpubReaderView extends FileView {
 				try {
 					await this.store.addEpubComment(this.file!, annotation);
 					this.renderAnnotationOnRendition(annotation);
-					this.refreshAnnotations();
+					if (this.file) this.refreshAnnotations(this.file);
 					this.offerAnnotationUndo(this.file!, annotation.id, "批注");
 				} catch (error) {
 					console.error("yh-inklight: EPUB comment creation failed", error);
@@ -1016,7 +1014,7 @@ export class EpubReaderView extends FileView {
 				this.removeFoliateAnnotation(annotation);
 			}
 			this.refreshRenditionAnnotations();
-			this.refreshAnnotations();
+			if (this.file) this.refreshAnnotations(this.file);
 			new Notice("标注已删除");
 		} catch (error) {
 			console.error("yh-inklight: EPUB annotation deletion failed", error);
@@ -1385,7 +1383,10 @@ export class EpubReaderView extends FileView {
 	private startReadingTimeTracker(): void {
 		const doc = this.containerEl.ownerDocument;
 		const win = doc.defaultView ?? window;
-		this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.updateActivity()));
+		this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+			this.updateActivity();
+			if (this.annotationsDirty && this.app.workspace.activeLeaf === this.leaf) this.refreshExternalAnnotations();
+		}));
 		this.registerDomEvent(doc, "visibilitychange", () => this.updateActivity());
 		this.registerDomEvent(win, "blur", () => this.updateActivity(false));
 		this.registerDomEvent(win, "focus", () => this.updateActivity());
@@ -1436,6 +1437,11 @@ export class EpubReaderView extends FileView {
 	 * 重新从 sidecar 读取标注并重绘 foliate 高亮层，保留当前目录和搜索状态。
 	 */
 	refreshExternalAnnotations(): void {
+		if (!this.containerEl.getClientRects().length && this.app.workspace.activeLeaf !== this.leaf) {
+			this.annotationsDirty = true;
+			return;
+		}
+		this.annotationsDirty = false;
 		if (!this.file || !this.foliateView) {
 			return;
 		}
@@ -1465,6 +1471,7 @@ export class EpubReaderView extends FileView {
 	 * 销毁 foliate-view 实例，释放资源。
 	 */
 	private destroyRendition(): void {
+		this.annotationsDirty = false;
 		this.resizeObserver?.disconnect();
 		this.currentCfi = this.currentHref = this.currentChapter = "";
 		this.currentSectionIndex = this.currentPercent = 0;
