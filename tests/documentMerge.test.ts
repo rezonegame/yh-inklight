@@ -52,6 +52,32 @@ test("preserves records added to disk by another device", () => {
   assert.deepEqual(merged.epubHighlights.map((item) => item.id), ["local", "new", "remote"]);
 });
 
+test("large stable IDs preserve order, changes, remote additions and extensions", () => {
+  for (const n of [100, 1000, 5000]) {
+    const base = document({epubHighlights: Array.from({length:n},(_,i)=>({
+      ...epubHighlight(String(i).padStart(5,"0"), "固定摘录"), extra: { intact: true },
+    }))});
+    for (const changed of [false,true]) {
+      const local = structuredClone(base), disk = structuredClone(base);
+      if (changed) {
+        local.epubHighlights = local.epubHighlights.filter((h,i) => {
+          if (!(i % 10)) h.anchor.selectedText = "更改";
+          return i % 10 !== 9;
+        });
+        disk.epubHighlights.push(epubHighlight("remote","外部"));
+      }
+      const times: number[] = [];
+      for (let i=0; i<5; i++) {
+        const start=performance.now();
+        const result=mergeAnnotationDocuments(base,local,disk);
+        times.push(performance.now()-start);
+        assert.deepEqual(result.epubHighlights, changed ? [...local.epubHighlights, disk.epubHighlights.at(-1)] : base.epubHighlights);
+      }
+      console.log("bench merge",n,changed,times.sort((a,b)=>a-b)[2]);
+    }
+  }
+});
+
 test("applies a local deletion only to the deleted stable ID", () => {
   const base = document({ epubHighlights: [epubHighlight("remove", "删除"), epubHighlight("keep", "保留")] });
   const intended = document({ epubHighlights: [epubHighlight("keep", "保留")] });

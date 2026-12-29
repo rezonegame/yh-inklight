@@ -10609,7 +10609,7 @@ function anchorPatches(before, after) {
   };
 }
 function mergeAnnotationDocuments(base, intended, disk) {
-  const merged = cloneDocument(disk);
+  const merged = { ...disk };
   for (const field of ARRAY_FIELDS) {
     merged[field] = mergeIdArray(
       base[field],
@@ -10684,18 +10684,14 @@ function mergeIdArray(base, intended, disk) {
     }
     result.set(id, merged);
   }
-  const orderedIds = [];
+  const orderedIds = /* @__PURE__ */ new Set();
   for (const item of intended) {
-    if (!orderedIds.includes(item.id) && result.has(item.id)) {
-      orderedIds.push(item.id);
-    }
+    if (result.has(item.id)) orderedIds.add(item.id);
   }
   for (const item of disk) {
-    if (!orderedIds.includes(item.id) && result.has(item.id)) {
-      orderedIds.push(item.id);
-    }
+    if (result.has(item.id)) orderedIds.add(item.id);
   }
-  return orderedIds.map((id) => result.get(id));
+  return Array.from(orderedIds, (id) => result.get(id));
 }
 function latestProgress(intended, disk) {
   if (!intended) return disk;
@@ -10714,10 +10710,17 @@ function timestampValue(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 function documentsEqual(left, right) {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-function cloneDocument(document2) {
-  return JSON.parse(JSON.stringify(document2));
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const a3 = left, b3 = right;
+  for (const key in a3) {
+    if (Object.prototype.hasOwnProperty.call(a3, key) && !documentsEqual(a3[key], b3[key])) return false;
+  }
+  for (const key in b3) {
+    if (Object.prototype.hasOwnProperty.call(b3, key) && b3[key] !== void 0 && !Object.prototype.hasOwnProperty.call(a3, key)) return false;
+  }
+  return true;
 }
 
 // src/storage/annotationDeletion.ts
@@ -11119,7 +11122,7 @@ var AnnotationStore = class {
       const base = this.documents.get(this.toCacheKey(path)) ?? await this.readDocumentFromDisk(file);
       let intended;
       try {
-        intended = this.normalizeDocument(updater(cloneDocument2(base)), path);
+        intended = this.normalizeDocument(updater(cloneDocument(base)), path);
       } catch (error) {
         if (error instanceof AnnotationConflict) new import_obsidian12.Notice(error.message);
         throw error;
@@ -11503,11 +11506,7 @@ var AnnotationStore = class {
     return document2.epubProgress ?? null;
   }
   async saveEpubProgress(file, progress) {
-    await this.mutateDocument(file, (document2) => ({
-      ...document2,
-      epubProgress: progress,
-      lastModified: (/* @__PURE__ */ new Date()).toISOString()
-    }));
+    await this.saveProgress(file, { epubProgress: progress });
   }
   // ===== PDF 进度 =====
   async getPdfProgress(file) {
@@ -11515,11 +11514,21 @@ var AnnotationStore = class {
     return document2.pdfProgress ?? null;
   }
   async savePdfProgress(file, progress) {
-    await this.mutateDocument(file, (document2) => ({
-      ...document2,
-      pdfProgress: progress,
-      lastModified: (/* @__PURE__ */ new Date()).toISOString()
-    }));
+    await this.saveProgress(file, { pdfProgress: progress });
+  }
+  async saveProgress(file, patch) {
+    const path = file.path;
+    await this.enqueueDocument(path, async () => {
+      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+      const result = await this.commitChanges(file, (disk) => {
+        const next = { ...disk, lastModified: (/* @__PURE__ */ new Date()).toISOString() };
+        if ("pdfProgress" in patch) next.pdfProgress = latestProgress(patch.pdfProgress, disk.pdfProgress);
+        else next.epubProgress = latestProgress(patch.epubProgress, disk.epubProgress);
+        if (disk.lastModified > next.lastModified) next.lastModified = disk.lastModified;
+        return next;
+      }, valid);
+      if (!result) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
+    });
   }
   // ===== 旧版书签兼容字段（EPUB/PDF 通用）=====
   async exportNotes(file, format = "summary", folder = "") {
@@ -11938,7 +11947,7 @@ ${body}`;
 };
 function readingAnnotationsChanged(before, after) {
   const fields2 = ["pdfHighlights", "pdfComments", "epubHighlights", "epubComments"];
-  return fields2.some((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+  return fields2.some((field) => before[field] !== after[field] && JSON.stringify(before[field]) !== JSON.stringify(after[field]));
 }
 function hashPath2(value) {
   let hash = 2166136261;
@@ -11955,7 +11964,7 @@ function isAnnotationIndex(value) {
   const candidate = value;
   return candidate.version === EMPTY_INDEX.version && !!candidate.files && typeof candidate.files === "object" && !Array.isArray(candidate.files);
 }
-function cloneDocument2(document2) {
+function cloneDocument(document2) {
   return JSON.parse(JSON.stringify(document2));
 }
 function isLegacyExport(content, source, summary) {

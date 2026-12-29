@@ -1,6 +1,6 @@
 /**
  * [INPUT]: sidecar 文档的旧快照、本地修改结果与磁盘最新快照
- * [OUTPUT]: 按稳定 ID 和字段合并，拒绝同字段冲突；只向仍匹配的锚点应用定位补丁
+ * [OUTPUT]: 按稳定 ID 线性保序合并、按字段比较，拒绝同字段冲突；只向仍匹配的锚点应用定位补丁
  * [POS]: storage 纯逻辑层，不依赖 Obsidian runtime
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -49,7 +49,7 @@ export function mergeAnnotationDocuments(
   intended: FileAnnotationDocument,
   disk: FileAnnotationDocument,
 ): FileAnnotationDocument {
-  const merged = cloneDocument(disk);
+  const merged = { ...disk };
 
   for (const field of ARRAY_FIELDS) {
     merged[field] = mergeIdArray(
@@ -136,22 +136,18 @@ function mergeIdArray<T extends WithId>(base: T[], intended: T[], disk: T[]): T[
     result.set(id, merged);
   }
 
-  const orderedIds: string[] = [];
+  const orderedIds = new Set<string>();
   for (const item of intended) {
-    if (!orderedIds.includes(item.id) && result.has(item.id)) {
-      orderedIds.push(item.id);
-    }
+    if (result.has(item.id)) orderedIds.add(item.id);
   }
   for (const item of disk) {
-    if (!orderedIds.includes(item.id) && result.has(item.id)) {
-      orderedIds.push(item.id);
-    }
+    if (result.has(item.id)) orderedIds.add(item.id);
   }
 
-  return orderedIds.map((id) => result.get(id)!);
+  return Array.from(orderedIds, id => result.get(id)!);
 }
 
-function latestProgress<T extends { lastRead?: string }>(intended: T | undefined, disk: T | undefined): T | undefined {
+export function latestProgress<T extends { lastRead?: string }>(intended: T | undefined, disk: T | undefined): T | undefined {
   if (!intended) return disk;
   if (!disk) return intended;
   return timestampValue(intended.lastRead) >= timestampValue(disk.lastRead) ? intended : disk;
@@ -171,9 +167,16 @@ function timestampValue(value: string | undefined): number {
 }
 
 function documentsEqual(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-function cloneDocument(document: FileAnnotationDocument): FileAnnotationDocument {
-  return JSON.parse(JSON.stringify(document)) as FileAnnotationDocument;
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const a = left as Record<string, unknown>, b = right as Record<string, unknown>;
+  // Sidecars are JSON values. Missing optional properties and undefined serialize identically.
+  for (const key in a) {
+    if (Object.prototype.hasOwnProperty.call(a, key) && !documentsEqual(a[key], b[key])) return false;
+  }
+  for (const key in b) {
+    if (Object.prototype.hasOwnProperty.call(b, key) && b[key] !== undefined && !Object.prototype.hasOwnProperty.call(a, key)) return false;
+  }
+  return true;
 }

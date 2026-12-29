@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
- * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、空白 Markdown 零写入、修订校验、冲突重试、关联删除与写后核对、改名保护、结构校验、增量索引恢复、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
+ * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、独立进度写入、空白 Markdown 零写入、修订校验、冲突重试、关联删除与写后核对、改名保护、结构校验、增量索引恢复、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
  * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据，PDF 新增写入前复查选区来源
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -12,7 +12,7 @@ import { createAnnotationUri } from "../links/annotationLink";
 import { AnnotationTagDefinition, resolveAnnotationTag } from "../tags/tagDomain";
 import { AnchorChange, applyRepair } from "./anchorRepair";
 import { relocateDocumentAnchors } from "../anchor/textAnchor";
-import { anchorPatches, AnnotationConflict, mergeAnnotationDocuments, mergeEdit } from "./documentMerge";
+import { anchorPatches, AnnotationConflict, latestProgress, mergeAnnotationDocuments, mergeEdit } from "./documentMerge";
 import { applyDeletion, DeletionIntent, singleDeletion } from "./annotationDeletion";
 import { validateSidecar } from "./sidecarValidation";
 import { normalizeExportFolder } from "./exportDestination";
@@ -769,11 +769,7 @@ export class AnnotationStore {
   }
 
   async saveEpubProgress(file: TFile, progress: EpubReadingProgress): Promise<void> {
-    await this.mutateDocument(file, (document) => ({
-      ...document,
-      epubProgress: progress,
-      lastModified: new Date().toISOString(),
-    }));
+    await this.saveProgress(file, { epubProgress: progress });
   }
   // ===== PDF 进度 =====
 
@@ -783,11 +779,22 @@ export class AnnotationStore {
   }
 
   async savePdfProgress(file: TFile, progress: PdfReadingProgress): Promise<void> {
-    await this.mutateDocument(file, (document) => ({
-      ...document,
-      pdfProgress: progress,
-      lastModified: new Date().toISOString(),
-    }));
+    await this.saveProgress(file, { pdfProgress: progress });
+  }
+
+  private async saveProgress(file: TFile, patch: { pdfProgress: PdfReadingProgress } | { epubProgress: EpubReadingProgress }): Promise<void> {
+    const path = file.path;
+    await this.enqueueDocument(path, async () => {
+      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+      const result = await this.commitChanges(file, disk => {
+        const next = { ...disk, lastModified: new Date().toISOString() };
+        if ("pdfProgress" in patch) next.pdfProgress = latestProgress(patch.pdfProgress, disk.pdfProgress);
+        else next.epubProgress = latestProgress(patch.epubProgress, disk.epubProgress);
+        if (disk.lastModified > next.lastModified) next.lastModified = disk.lastModified;
+        return next;
+      }, valid);
+      if (!result) throw new Error("来源已改名，请重试");
+    });
   }
 
   // ===== 旧版书签兼容字段（EPUB/PDF 通用）=====
@@ -1270,7 +1277,7 @@ export class AnnotationStore {
 
 function readingAnnotationsChanged(before: FileAnnotationDocument, after: FileAnnotationDocument): boolean {
   const fields = ["pdfHighlights", "pdfComments", "epubHighlights", "epubComments"] as const;
-  return fields.some((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+  return fields.some((field) => before[field] !== after[field] && JSON.stringify(before[field]) !== JSON.stringify(after[field]));
 }
 
 function hashPath(value: string): string {

@@ -98,6 +98,25 @@ test("library lookup skips hashing books without sidecars", async () => {
   assert.equal(vault.adapter.files.has(store.toSidecarPath(vault.source.path)), false);
 });
 
+test("progress commits preserve 5000 external highlights, extensions, latest timestamp and backups", async () => {
+  const { store, file, adapter, sidecar } = await seeded("book.epub");
+  const snapshot = JSON.parse(adapter.files.get(sidecar)!);
+  snapshot.epubHighlights = Array.from({length:5000},(_,i) => highlight(String(i).padStart(5,"0"),"固定锚点"));
+  snapshot.extra = { keep: 1 };
+  snapshot.epubProgress = { cfi: "latest", chapter: "", percent: 0.6, lastRead: "2026-05-01", readingTimeSeconds: 20 };
+  const raw = JSON.stringify(snapshot);
+  adapter.files.set(sidecar, raw);
+  let events = 0;
+  store.setAnnotationChangeListener(() => events++);
+  const start = performance.now();
+  await store.saveEpubProgress(file, { ...snapshot.epubProgress, lastRead:"2025-01-01", percent: 0.1 });
+  console.log("bench progress 5000 fake adapter ms", performance.now() - start);
+  const next = JSON.parse(adapter.files.get(sidecar)!);
+  assert.deepEqual(next,{ ...snapshot, lastModified: next.lastModified });
+  assert.equal(adapter.files.get(sidecar+".bak"),raw);
+  assert.equal(events,0);
+});
+
 test("100 edits per plain, long, managed and empty Markdown do not hash or write even with an empty cache entry", async () => {
   for (const name of ["plain", "long", "managed", "empty"]) {
     const vault = new FakeVault(), file = vault.source;
