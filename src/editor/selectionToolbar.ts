@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 DOM selection、Obsidian setIcon 与命令回调，接收高亮颜色与便签动作
  * [OUTPUT]: 对外提供 SelectionToolbar，在选中文本附近显示非侵入式阅读工具条
- * [POS]: editor 模块的交互入口，被 main.ts 装配并调用
+ * [POS]: editor 模块的交互入口，保留 PDF 操作来源，避免按钮抢走选区
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -10,8 +10,8 @@ import { ANNOTATION_COLORS, AnnotationColor, COLOR_LABELS } from "../storage/typ
 
 interface SelectionToolbarOptions {
   repair?: { available(): boolean; confirmSelection(): Promise<void> };
-  onHighlight: (color: AnnotationColor) => void;
-  onComment: () => void;
+  onHighlight: (color: AnnotationColor, pdf: boolean) => void;
+  onComment: (pdf: boolean) => void;
   onCopy: () => void;
   onOpenSidebar: () => void;
 }
@@ -20,24 +20,34 @@ export class SelectionToolbar {
   private readonly element: HTMLElement;
   private visible = false;
   private repairButton?: HTMLButtonElement;
-  private readonly handleMouseUp = (): void => {
-    window.setTimeout(() => this.showForSelection(), 0);
+  private pdf = false;
+  private readonly update = (): void => this.showForSelection();
+  private readonly onPress = (event: MouseEvent): void => {
+    if (this.element.contains(event.target as Node | null)) {
+      if (this.pdf) event.preventDefault();
+    } else {
+      this.hide();
+    }
   };
 
   constructor(private readonly options: SelectionToolbarOptions) {
     this.element = document.body.createDiv({ cls: "yh-toolbar yh-selection-toolbar" });
     this.render();
     this.hide();
-    document.addEventListener("mouseup", this.handleMouseUp);
+    this.element.ownerDocument.addEventListener("selectionchange", this.update);
+    this.element.ownerDocument.addEventListener("mouseup", this.update);
+    this.element.ownerDocument.addEventListener("mousedown", this.onPress);
   }
 
   destroy(): void {
-    document.removeEventListener("mouseup", this.handleMouseUp);
+    this.element.ownerDocument.removeEventListener("selectionchange", this.update);
+    this.element.ownerDocument.removeEventListener("mouseup", this.update);
+    this.element.ownerDocument.removeEventListener("mousedown", this.onPress);
     this.element.remove();
   }
 
   showForSelection(): void {
-    const selection = window.getSelection();
+    const selection = this.element.ownerDocument.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
       this.hide();
       return;
@@ -50,6 +60,7 @@ export class SelectionToolbar {
       return;
     }
 
+    this.pdf = !!range.startContainer.parentElement?.closest(".pdf-container, .pdf-embed, .pdf-viewer, .workspace-leaf-content[data-type='pdf']");
     this.repairButton?.toggleClass("yh-repair-hidden", !this.options.repair?.available());
     const rect = range.getBoundingClientRect();
     const half = this.element.offsetWidth / 2 + 8;
@@ -79,7 +90,7 @@ export class SelectionToolbar {
           "data-yh-color": color,
         },
       });
-      button.addEventListener("click", () => this.options.onHighlight(color));
+      button.addEventListener("click", () => { if (this.visible) this.options.onHighlight(color, this.pdf); });
     }
 
     this.element.createDiv({ cls: "yh-toolbar-sep" });
@@ -90,7 +101,7 @@ export class SelectionToolbar {
       button.onclick = () => { void this.options.repair?.confirmSelection(); this.hide(); };
     }
     const commentButton = this.iconButton("添加批注", "message-square");
-    commentButton.addEventListener("click", () => this.options.onComment());
+    commentButton.addEventListener("click", () => { if (this.visible) this.options.onComment(this.pdf); });
 
     const copyButton = this.iconButton("复制", "copy");
     copyButton.addEventListener("click", () => this.options.onCopy());
@@ -115,8 +126,8 @@ export class SelectionToolbar {
 
 function isSelectionInsideAnnotatableContent(range: Range): boolean {
   const container =
-    range.commonAncestorContainer instanceof HTMLElement
-      ? range.commonAncestorContainer
+    range.commonAncestorContainer.nodeType === 1
+      ? range.commonAncestorContainer as Element
       : range.commonAncestorContainer.parentElement;
 
   if (!container) {

@@ -436,6 +436,53 @@ test("external interleaving retries, refuses conflicts, then recovers x100", asy
   }
 });
 
+test("queued PDF selections and read races stop before backup, primary, index or notifications", async () => {
+  const { store, file, adapter, sidecar } = await seeded("a.pdf");
+  const baseline = new Map(adapter.files);
+  const mark = { id: "p", color: "green" as const, createdAt: "now",
+    anchor: { pageNumber: 1, selectedText: "first", rects: [{pageNumber:1, left:.1, top:.1, width:.2, height:.1}] } };
+  const note = { ...mark, id: "c", author:"me", content:"text", replies:[], resolved:false, collapsed:false,
+    updatedAt:"now", position:{offsetX:0,offsetY:0} };
+  const original = adapter.write.bind(adapter);
+  let writes = 0, notified = 0, valid = true;
+  adapter.write = (key, value) => { writes++; return original(key, value); };
+  store.setAnnotationChangeListener(() => notified++);
+  const read = adapter.read.bind(adapter);
+  for (let i = 0; i < 100; i++) {
+    valid = true;
+    const queued = store.addPdfHighlight(file, mark, () => valid);
+    valid = false;
+    await assert.rejects(queued);
+    valid = true;
+    adapter.read = async key => {
+      const result = await read(key);
+      if (key === sidecar) valid = false;
+      return result;
+    };
+    await assert.rejects(store.addPdfComment(file, note, () => valid));
+  }
+  assert.equal(writes, 0);
+  assert.equal(notified, 0);
+  assert.deepEqual(adapter.files, baseline);
+  adapter.read = read;
+  valid = true;
+  await store.addPdfHighlight(file, mark, () => valid);
+  assert.equal(notified, 1);
+  adapter.beforeProcess = () => { valid = false; };
+  await assert.rejects(store.addPdfComment(file, note, () => valid));
+  assert.equal(notified, 1);
+  assert.deepEqual(JSON.parse(adapter.files.get(sidecar)!).pdfComments, []);
+  adapter.beforeProcess = undefined;
+  valid = true;
+  const process = adapter.process.bind(adapter);
+  adapter.process = async (key, update) => { await process(key,update); valid = false; };
+  await store.addPdfComment(file, note, () => valid);
+  assert.equal(notified, 2);
+  const doc = await store.getFreshDocument(file);
+  assert.deepEqual(doc.pdfComments.map(c=>c.id), ["c"]);
+  assert.deepEqual(doc.pdfHighlights.map(h=>h.id), ["p"]);
+});
+
 test("verified primary write survives index failure and readback failure never reports success", async () => {
   const { store, file, adapter, sidecar } = await seeded("example.epub");
   let notified = 0;

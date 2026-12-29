@@ -8935,20 +8935,30 @@ var SelectionToolbar = class {
   constructor(options) {
     this.options = options;
     this.visible = false;
-    this.handleMouseUp = () => {
-      window.setTimeout(() => this.showForSelection(), 0);
+    this.pdf = false;
+    this.update = () => this.showForSelection();
+    this.onPress = (event) => {
+      if (this.element.contains(event.target)) {
+        if (this.pdf) event.preventDefault();
+      } else {
+        this.hide();
+      }
     };
     this.element = document.body.createDiv({ cls: "yh-toolbar yh-selection-toolbar" });
     this.render();
     this.hide();
-    document.addEventListener("mouseup", this.handleMouseUp);
+    this.element.ownerDocument.addEventListener("selectionchange", this.update);
+    this.element.ownerDocument.addEventListener("mouseup", this.update);
+    this.element.ownerDocument.addEventListener("mousedown", this.onPress);
   }
   destroy() {
-    document.removeEventListener("mouseup", this.handleMouseUp);
+    this.element.ownerDocument.removeEventListener("selectionchange", this.update);
+    this.element.ownerDocument.removeEventListener("mouseup", this.update);
+    this.element.ownerDocument.removeEventListener("mousedown", this.onPress);
     this.element.remove();
   }
   showForSelection() {
-    const selection = window.getSelection();
+    const selection = this.element.ownerDocument.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
       this.hide();
       return;
@@ -8959,6 +8969,7 @@ var SelectionToolbar = class {
       this.hide();
       return;
     }
+    this.pdf = !!range.startContainer.parentElement?.closest(".pdf-container, .pdf-embed, .pdf-viewer, .workspace-leaf-content[data-type='pdf']");
     this.repairButton?.toggleClass("yh-repair-hidden", !this.options.repair?.available());
     const rect = range.getBoundingClientRect();
     const half = this.element.offsetWidth / 2 + 8;
@@ -8985,7 +8996,9 @@ var SelectionToolbar = class {
           "data-yh-color": color
         }
       });
-      button.addEventListener("click", () => this.options.onHighlight(color));
+      button.addEventListener("click", () => {
+        if (this.visible) this.options.onHighlight(color, this.pdf);
+      });
     }
     this.element.createDiv({ cls: "yh-toolbar-sep" });
     if (this.options.repair) {
@@ -8997,7 +9010,9 @@ var SelectionToolbar = class {
       };
     }
     const commentButton = this.iconButton("\u6DFB\u52A0\u6279\u6CE8", "message-square");
-    commentButton.addEventListener("click", () => this.options.onComment());
+    commentButton.addEventListener("click", () => {
+      if (this.visible) this.options.onComment(this.pdf);
+    });
     const copyButton = this.iconButton("\u590D\u5236", "copy");
     copyButton.addEventListener("click", () => this.options.onCopy());
     const sidebarButton = this.iconButton("\u6253\u5F00\u603B\u89C8", "list");
@@ -9017,7 +9032,7 @@ var SelectionToolbar = class {
   }
 };
 function isSelectionInsideAnnotatableContent(range) {
-  const container = range.commonAncestorContainer instanceof HTMLElement ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+  const container = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
   if (!container) {
     return false;
   }
@@ -9032,557 +9047,17 @@ function isSelectionInsideAnnotatableContent(range) {
 }
 
 // src/pdf/pdfAnnotationLayer.ts
-var import_obsidian6 = require("obsidian");
-
-// src/pdf/textLayerAnchor.ts
-function textRangeFromSelection(pageEl, range) {
-  const start = textLayerNode(pageEl, range.startContainer);
-  const end = textLayerNode(pageEl, range.endContainer);
-  if (!start || !end) {
-    return null;
-  }
-  const beginIndex = Number.parseInt(start.dataset.idx ?? "", 10);
-  const endIndex = Number.parseInt(end.dataset.idx ?? "", 10);
-  if (!Number.isFinite(beginIndex) || !Number.isFinite(endIndex)) {
-    return null;
-  }
-  return {
-    beginIndex,
-    beginOffset: offsetWithin(start, range.startContainer, range.startOffset),
-    endIndex,
-    endOffset: offsetWithin(end, range.endContainer, range.endOffset)
-  };
-}
-function textLayerNode(pageEl, node) {
-  let current = node;
-  while (current && current !== pageEl) {
-    if (current instanceof HTMLElement && current.dataset.idx !== void 0) {
-      return current;
-    }
-    current = current.parentNode;
-  }
-  return null;
-}
-function offsetWithin(root, target, rangeOffset) {
-  let offset = 0;
-  const iterator = document.createNodeIterator(root, NodeFilter.SHOW_TEXT);
-  for (let node = iterator.nextNode(); node; node = iterator.nextNode()) {
-    if (node === target) {
-      return offset + rangeOffset;
-    }
-    offset += node.textContent?.length ?? 0;
-  }
-  return offset + rangeOffset;
-}
-
-// src/pdf/pdfAnnotationLayer.ts
-var PDF_VIEWER_SELECTOR = ".pdf-container, .pdf-viewer, .pdf-embed, .workspace-leaf-content[data-type='pdf']";
-var PdfAnnotationLayer = class {
-  constructor(options) {
-    this.options = options;
-    this.root = null;
-    this.popover = null;
-    this.observer = null;
-    this.frame = null;
-    this.lastSelection = null;
-    this.currentPage = 0;
-    this.totalPages = 0;
-    this.progressSaveTimer = null;
-    this.sessionFilePath = "";
-    this.lifecycleHost = null;
-    this.resizeObserver = null;
-    this.renderRevision = 0;
-    this.disposed = false;
-    this.overlaySignature = "";
-    this.scheduleRender = () => {
-      if (this.disposed) return;
-      this.renderRevision++;
-      if (this.frame !== null) {
-        return;
-      }
-      this.frame = requestAnimationFrame(() => {
-        this.frame = null;
-        void this.render();
-      });
-    };
-  }
-  get viewerAdapter() {
-    return this.options.viewerAdapter;
-  }
-  register() {
-    this.options.component.registerDomEvent(document, "selectionchange", () => this.captureSelection());
-    this.options.component.registerDomEvent(document, "mouseup", () => {
-      window.setTimeout(() => this.captureSelection(), 10);
-    });
-    this.options.component.registerDomEvent(document, "click", (event) => {
-      void this.handleClick(event);
-    });
-    this.options.component.registerEvent(
-      this.options.app.workspace.on("active-leaf-change", () => {
-        this.scheduleRender();
-      })
-    );
-    this.options.component.registerEvent(
-      this.options.app.workspace.on("layout-change", () => this.scheduleRender())
-    );
-    this.options.component.registerDomEvent(document, "scroll", (event) => {
-      if (this.lifecycleHost && event.target instanceof Node && this.lifecycleHost.contains(event.target)) {
-        this.updateCurrentPage();
-        this.scheduleRender();
-      }
-    }, { passive: true, capture: true });
-    this.observer = new MutationObserver((records) => {
-      if (records.some((record) => !isPdfOverlayMutation(record))) this.scheduleRender();
-    });
-    if (typeof ResizeObserver !== "undefined") this.resizeObserver = new ResizeObserver(() => this.scheduleRender());
-    this.options.component.register(() => this.destroy());
-    this.scheduleRender();
-  }
-  async createHighlight(color) {
-    const snapshot = this.resolveSelection();
-    if (!snapshot) {
-      new import_obsidian6.Notice("\u8BF7\u5148\u5728 PDF \u4E2D\u9009\u4E2D\u6587\u672C\u3002");
-      return true;
-    }
-    await this.options.addHighlight(snapshot.file, {
-      id: crypto.randomUUID(),
-      color,
-      anchor: snapshot.anchor,
-      createdAt: (/* @__PURE__ */ new Date()).toISOString()
-    });
-    this.clearSelection();
-    this.scheduleRender();
-    return true;
-  }
-  async createComment(color, content, author, title = "", tagId, tagLabelSnapshot) {
-    const snapshot = this.resolveSelection();
-    if (!snapshot) {
-      new import_obsidian6.Notice("\u8BF7\u5148\u5728 PDF \u4E2D\u9009\u4E2D\u6587\u672C\u3002");
-      return true;
-    }
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    await this.options.addComment(snapshot.file, {
-      id: crypto.randomUUID(),
-      anchor: snapshot.anchor,
-      title,
-      tagId,
-      tagLabelSnapshot,
-      content,
-      color,
-      position: { offsetX: 0, offsetY: 0 },
-      collapsed: false,
-      author,
-      createdAt: now,
-      updatedAt: now,
-      replies: [],
-      resolved: false
-    });
-    this.clearSelection();
-    this.scheduleRender();
-    return true;
-  }
-  isPdfActive() {
-    return this.viewerAdapter.isPdfActive();
-  }
-  refresh() {
-    this.scheduleRender();
-  }
-  /** 实时计算当前视口中心的页码（不依赖缓存的 currentPage）。 */
-  computeCurrentPage() {
-    return this.viewerAdapter.getCurrentPageNumber();
-  }
-  /** 当前正在阅读的页码（供主命令调用）。 */
-  getCurrentPageNumber() {
-    const live = this.computeCurrentPage();
-    if (live >= 1) {
-      this.currentPage = live;
-    }
-    return this.currentPage;
-  }
-  /** 当前打开的 PDF 文件（供主命令调用）。 */
-  getActiveFile() {
-    return this.viewerAdapter.getActiveFile();
-  }
-  // ===== PDF 目录（Phase 5 P3） =====
-  /** 获取 PDF 大纲/目录（来自 pdf.js）。 */
-  async getOutline() {
-    const result = [];
-    try {
-      const pdfViewerApp = window.PDFViewerApp;
-      const pdfViewer = pdfViewerApp?.pdfViewer;
-      const pdfDocument = pdfViewer?.pdfDocument;
-      if (!pdfDocument?.getOutline) return result;
-      const outline = await pdfDocument.getOutline();
-      if (!Array.isArray(outline)) return result;
-      for (const item of outline) {
-        const title = String(item.title ?? "");
-        if (!title) continue;
-        const pageNum = await this.outlineDestToPage(item);
-        const children = [];
-        if (Array.isArray(item.items)) {
-          for (const child of item.items) {
-            const childTitle = String(child.title ?? "");
-            if (!childTitle) continue;
-            children.push({ title: childTitle, pageNumber: await this.outlineDestToPage(child) });
-          }
-        }
-        result.push({ title, pageNumber: pageNum, children });
-      }
-    } catch (e3) {
-      console.warn("yh-inklight: PDF getOutline failed", e3);
-    }
-    return result;
-  }
-  /** 解析 pdf.js outline item 的目标页码。 */
-  async outlineDestToPage(item) {
-    try {
-      const dest = item.dest;
-      if (typeof dest === "string") {
-        const pdfViewerApp = window.PDFViewerApp;
-        const pdfViewer = pdfViewerApp?.pdfViewer;
-        const pdfDocument = pdfViewer?.pdfDocument;
-        if (pdfDocument?.getPageIndex) {
-          const idx = await pdfDocument.getPageIndex(dest);
-          return idx >= 0 ? idx + 1 : 0;
-        }
-      }
-      if (Array.isArray(dest) && dest.length > 0) {
-        const ref = dest[0];
-        if (ref?.num !== void 0) {
-          const pdfViewerApp = window.PDFViewerApp;
-          const pdfViewer = pdfViewerApp?.pdfViewer;
-          const pdfDocument = pdfViewer?.pdfDocument;
-          if (pdfDocument?.getPageIndex) {
-            const idx = await pdfDocument.getPageIndex(ref);
-            return idx >= 0 ? idx + 1 : 0;
-          }
-        }
-      }
-    } catch {
-    }
-    return 0;
-  }
-  // ===== PDF 阅读进度（Phase 5 P1） =====
-  /** 从 sidecar 恢复上次阅读位置并跳转到对应页面。 */
-  async restoreProgress() {
-    const file = this.activePdfFile();
-    if (!file) return;
-    const progress = await this.options.getProgress(file);
-    if (!progress || progress.pageNumber < 1) return;
-    await this.viewerAdapter.goToPage(progress.pageNumber, { flash: true, block: "center" });
-    this.currentPage = progress.pageNumber;
-  }
-  /** 保存当前阅读进度到 sidecar（防抖 2 秒）。 */
-  debouncedSaveProgress() {
-    if (!this.options.getSettings().pdfProgressTracking) {
-      return;
-    }
-    if (this.progressSaveTimer !== null) {
-      window.clearTimeout(this.progressSaveTimer);
-    }
-    this.progressSaveTimer = window.setTimeout(async () => {
-      this.progressSaveTimer = null;
-      const file = this.activePdfFile();
-      if (!file || this.currentPage < 1) return;
-      const allPages = this.pages();
-      await this.options.saveProgress(file, {
-        pageNumber: this.currentPage,
-        totalPages: allPages.length,
-        percent: allPages.length > 0 ? this.currentPage / allPages.length : 0,
-        lastRead: (/* @__PURE__ */ new Date()).toISOString()
-      });
-    }, 2e3);
-  }
-  /** 在 active-leaf-change 或 scroll 时更新 currentPage 并触发保存。 */
-  updateCurrentPage() {
-    const viewer = this.activeViewer();
-    if (!viewer) return;
-    const state = this.viewerAdapter.getViewState();
-    if (!state || state.page < 1) return;
-    this.totalPages = state.totalPages;
-    const closestPage = state.page;
-    if (closestPage !== this.currentPage && closestPage >= 1) {
-      this.currentPage = closestPage;
-      this.debouncedSaveProgress();
-    }
-  }
-  destroy() {
-    this.disposed = true;
-    this.renderRevision++;
-    if (this.frame !== null) {
-      cancelAnimationFrame(this.frame);
-    }
-    if (this.progressSaveTimer !== null) {
-      window.clearTimeout(this.progressSaveTimer);
-    }
-    this.observer?.disconnect();
-    this.resizeObserver?.disconnect();
-    this.lifecycleHost = null;
-    this.root?.remove();
-    this.popover?.remove();
-  }
-  async render() {
-    const revision = this.renderRevision;
-    if (this.disposed) return;
-    const context = this.viewerAdapter.getContext();
-    if (!context) {
-      this.observer?.disconnect();
-      this.resizeObserver?.disconnect();
-      this.lifecycleHost = null;
-      this.root?.remove();
-      this.root = null;
-      return;
-    }
-    const { file, viewerEl: viewer } = context;
-    this.attachViewerLifecycle(context.viewerEl);
-    const document2 = await this.options.getDocument(file);
-    const current = this.viewerAdapter.getContext();
-    if (this.disposed || revision !== this.renderRevision || current?.viewerEl !== viewer || current.file.path !== file.path) return;
-    const host = viewer.closest(".workspace-leaf-content") ?? viewer;
-    if (!host.classList.contains("yh-pdf-host")) host.addClass("yh-pdf-host");
-    if (!this.root || this.root.parentElement !== host) {
-      this.root?.remove();
-      this.root = host.createDiv({ cls: "yh-pdf-layer" });
-      this.overlaySignature = "";
-    }
-    this.renderHighlights(host, document2);
-    this.totalPages = this.pages().length;
-    if (this.sessionFilePath !== (file?.path ?? "")) {
-      this.sessionFilePath = file?.path ?? "";
-      void this.restoreProgress();
-    }
-  }
-  renderHighlights(host, document2) {
-    if (!this.root) {
-      return;
-    }
-    const hostRect = host.getBoundingClientRect();
-    const viewerRect = this.lifecycleHost?.getBoundingClientRect();
-    const pages = new Map(this.pages().map((page) => [this.pageNumber(page), page]));
-    const pageRects = /* @__PURE__ */ new Map();
-    const overlays = [];
-    const annotations = [...document2.pdfHighlights, ...document2.pdfComments].filter((item) => !item.orphaned);
-    for (const annotation of annotations) {
-      for (const rect of annotation.anchor.rects) {
-        const page = pages.get(rect.pageNumber);
-        if (!page) {
-          continue;
-        }
-        let pageRect = pageRects.get(rect.pageNumber);
-        if (!pageRect) {
-          pageRect = page.getBoundingClientRect();
-          pageRects.set(rect.pageNumber, pageRect);
-        }
-        if (viewerRect && (pageRect.bottom < viewerRect.top - 200 || pageRect.top > viewerRect.bottom + 200)) continue;
-        overlays.push({
-          id: annotation.id,
-          color: annotation.color,
-          left: pageRect.left - hostRect.left + rect.left * pageRect.width,
-          top: pageRect.top - hostRect.top + rect.top * pageRect.height,
-          width: rect.width * pageRect.width,
-          height: rect.height * pageRect.height
-        });
-      }
-    }
-    const signature = JSON.stringify(overlays);
-    if (signature === this.overlaySignature && this.root.childElementCount === overlays.length) return;
-    const fragment = this.root.ownerDocument.createDocumentFragment();
-    for (const overlay of overlays) {
-      const highlight = this.root.ownerDocument.createElement("div");
-      highlight.className = `yh-pdf-highlight yh-pdf-highlight--${overlay.color}`;
-      highlight.dataset.yhId = overlay.id;
-      highlight.dataset.yhColor = overlay.color;
-      for (const name of ["left", "top", "width", "height"]) highlight.style[name] = `${overlay[name]}px`;
-      highlight.style.setProperty("background-color", pdfHighlightBackground(overlay.color), "important");
-      fragment.appendChild(highlight);
-    }
-    this.observer?.disconnect();
-    this.root.replaceChildren(fragment);
-    this.overlaySignature = signature;
-    this.observeViewer();
-  }
-  attachViewerLifecycle(host) {
-    if (this.lifecycleHost === host) {
-      return;
-    }
-    this.observer?.disconnect();
-    this.resizeObserver?.disconnect();
-    this.lifecycleHost = host;
-    this.observeViewer();
-    this.resizeObserver?.observe(host);
-  }
-  observeViewer() {
-    if (!this.disposed && this.lifecycleHost) this.observer?.observe(this.lifecycleHost, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["class", "style"]
-    });
-  }
-  captureSelection() {
-    const file = this.activePdfFile();
-    if (!file) {
-      return;
-    }
-    const selection = window.getSelection();
-    const selectedText = selection?.toString().trim() ?? "";
-    if (!selection || selection.rangeCount === 0 || !selectedText) {
-      return;
-    }
-    const container = selectionContainer(selection);
-    if (!container?.closest(PDF_VIEWER_SELECTOR)) {
-      return;
-    }
-    const anchor = this.anchorFromSelection(selection, selectedText);
-    if (anchor) {
-      this.lastSelection = { file, anchor };
-    }
-  }
-  anchorFromSelection(selection, selectedText) {
-    const rects = [];
-    let textRange;
-    for (let index = 0; index < selection.rangeCount; index += 1) {
-      const range = selection.getRangeAt(index);
-      for (const rect of Array.from(range.getClientRects())) {
-        if (rect.width < 1 || rect.height < 1) {
-          continue;
-        }
-        const page = this.pageElementFromRect(rect);
-        if (!page) {
-          continue;
-        }
-        const pageRect = page.getBoundingClientRect();
-        textRange ?? (textRange = textRangeFromSelection(page, range) ?? void 0);
-        rects.push({
-          pageNumber: this.pageNumber(page),
-          left: (rect.left - pageRect.left) / pageRect.width,
-          top: (rect.top - pageRect.top) / pageRect.height,
-          width: rect.width / pageRect.width,
-          height: rect.height / pageRect.height
-        });
-      }
-    }
-    if (rects.length === 0) {
-      return null;
-    }
-    return {
-      pageNumber: rects[0].pageNumber,
-      selectedText,
-      rects,
-      textRange
-    };
-  }
-  async handleClick(event) {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) {
-      return;
-    }
-    const highlight = target.closest(".yh-pdf-highlight");
-    if (!highlight) {
-      if (!target.closest(".yh-pdf-popover")) {
-        this.hidePopover();
-      }
-      return;
-    }
-    const file = this.activePdfFile();
-    const id = highlight.dataset.yhId;
-    if (!file || !id) {
-      return;
-    }
-    const document2 = this.options.getCachedDocument(file.path) ?? await this.options.getDocument(file);
-    const annotation = document2.pdfComments.find((item) => item.id === id) ?? document2.pdfHighlights.find((item) => item.id === id);
-    if (!annotation) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    this.showPopover(file.path, highlight.getBoundingClientRect(), annotation);
-  }
-  showPopover(sourcePath, rect, annotation) {
-    this.hidePopover();
-    this.popover = document.body.createDiv({ cls: "yh-pdf-popover yh-annotation-popover is-visible" });
-    const header = this.popover.createDiv({ cls: "yh-popover-header" });
-    header.createSpan({ cls: "yh-popover-title", text: `PDF \u7B2C ${annotation.anchor.pageNumber} \u9875` });
-    const close = header.createEl("button", { cls: "yh-icon-button", attr: { type: "button", title: "\u5173\u95ED" } });
-    (0, import_obsidian6.setIcon)(close, "x");
-    close.addEventListener("click", () => this.hidePopover());
-    const card = this.popover.createDiv({
-      cls: "yh-popover-card",
-      attr: { "data-yh-color": annotation.color, "data-yh-id": annotation.id }
-    });
-    card.createDiv({ cls: "yh-popover-quote", text: annotation.anchor.selectedText });
-    if ("content" in annotation && annotation.content) {
-      const body = card.createDiv({ cls: "yh-popover-body" });
-      import_obsidian6.MarkdownRenderer.render(this.options.app, annotation.content, body, sourcePath, this.options.component);
-    }
-    const width = Math.min(320, window.innerWidth - 24);
-    this.popover.style.width = `${width}px`;
-    this.popover.style.left = `${Math.max(12, Math.min(window.innerWidth - width - 12, rect.left))}px`;
-    this.popover.style.top = `${Math.max(12, Math.min(window.innerHeight - 240, rect.bottom + 8))}px`;
-  }
-  hidePopover() {
-    this.popover?.remove();
-    this.popover = null;
-  }
-  resolveSelection() {
-    this.captureSelection();
-    return this.lastSelection;
-  }
-  clearSelection() {
-    window.getSelection()?.removeAllRanges();
-    this.lastSelection = null;
-  }
-  pageElementFromRect(rect) {
-    return this.viewerAdapter.pageElementFromRect(rect);
-  }
-  pageElement(pageNumber) {
-    return this.viewerAdapter.pageElement(pageNumber);
-  }
-  pages() {
-    return this.viewerAdapter.pages();
-  }
-  pageNumber(page) {
-    return this.viewerAdapter.pageNumber(page);
-  }
-  activeViewer() {
-    return this.viewerAdapter.getContext()?.viewerEl ?? null;
-  }
-  activePdfFile() {
-    return this.viewerAdapter.getActiveFile();
-  }
-};
-function isPdfOverlayMutation(record) {
-  const own = (node) => {
-    const element = node.nodeType === 1 ? node : node.parentElement;
-    return Boolean(element?.closest(".yh-pdf-layer, .yh-pdf-popover"));
-  };
-  if (own(record.target)) return true;
-  const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
-  return changed.length > 0 && changed.every(own);
-}
-function selectionContainer(selection) {
-  if (selection.rangeCount === 0) {
-    return null;
-  }
-  const node = selection.getRangeAt(0).commonAncestorContainer;
-  return node instanceof Element ? node : node.parentElement;
-}
-function pdfHighlightBackground(color) {
-  const colors = {
-    yellow: "rgba(255, 213, 0, 0.35)",
-    orange: "rgba(255, 140, 0, 0.35)",
-    pink: "rgba(255, 105, 180, 0.35)",
-    green: "rgba(82, 196, 26, 0.35)",
-    blue: "rgba(22, 119, 255, 0.35)",
-    purple: "rgba(114, 46, 209, 0.35)"
-  };
-  return colors[color] ?? colors.yellow;
-}
+var import_obsidian7 = require("obsidian");
 
 // src/pdf/pdfViewerAdapter.ts
-var import_obsidian7 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 var PDF_PAGE_SELECTOR = ".pdf-page, .page[data-page-number], .page";
-var PDF_VIEWER_SELECTOR2 = ".pdf-container, .pdf-viewer, .pdf-embed, .workspace-leaf-content[data-type='pdf']";
+var PDF_VIEWER_SELECTOR = ".pdf-container, .pdf-viewer, .pdf-embed, .workspace-leaf-content[data-type='pdf']";
+function loadedPdfPage(child, number) {
+  const viewer = child.pdfViewer?.pdfViewer;
+  if (!viewer) return void 0;
+  return viewer._pages?.[number - 1]?.div ?? child.getPage?.(number)?.div;
+}
 var PdfViewerAdapter = class {
   constructor(app, component) {
     this.app = app;
@@ -9590,7 +9065,7 @@ var PdfViewerAdapter = class {
   }
   getContext() {
     const file = this.app.workspace.getActiveFile();
-    if (!(file instanceof import_obsidian7.TFile) || file.extension.toLowerCase() !== "pdf") {
+    if (!(file instanceof import_obsidian6.TFile) || file.extension.toLowerCase() !== "pdf") {
       return null;
     }
     const activeView = this.app.workspace.activeLeaf?.view;
@@ -9598,7 +9073,7 @@ var PdfViewerAdapter = class {
     if (!viewRoot) {
       return null;
     }
-    const viewerEl = viewRoot.matches(PDF_VIEWER_SELECTOR2) ? viewRoot : viewRoot.querySelector(PDF_VIEWER_SELECTOR2);
+    const viewerEl = viewRoot.matches(PDF_VIEWER_SELECTOR) ? viewRoot : viewRoot.querySelector(PDF_VIEWER_SELECTOR);
     if (!viewerEl) {
       return null;
     }
@@ -9615,6 +9090,22 @@ var PdfViewerAdapter = class {
       pdfViewer: pdfViewer ?? null,
       eventBus
     };
+  }
+  getLeafDocument() {
+    return this.app.workspace.activeLeaf?.view.containerEl.ownerDocument ?? null;
+  }
+  // Navigation may fall back to the global viewer; a write must never do so.
+  getSelectionContext() {
+    const leaf = this.app.workspace.activeLeaf;
+    const view = leaf?.view;
+    const file = this.app.workspace.getActiveFile();
+    const child = view?.viewer?.child;
+    const root = view?.containerEl;
+    if (!leaf || leaf.view.getViewType() !== "pdf" || !(file instanceof import_obsidian6.TFile) || file.extension.toLowerCase() !== "pdf" || view?.file !== file || child?.file !== file || !root?.isConnected || this.app.vault.getAbstractFileByPath(file.path) !== file) return null;
+    const viewer = child.pdfViewer?.dom?.viewerEl ?? root.querySelector(".pdfViewer");
+    const doc = root.ownerDocument;
+    if (!viewer || !root.contains(viewer) || !doc.defaultView || doc.defaultView.closed || viewer.closest(".pdf-embed, .internal-embed") || viewer.closest(".workspace-leaf-content") !== root) return null;
+    return { file, leaf, child, viewer, doc, pdf: child.pdfViewer?.pdfDocument };
   }
   isPdfActive() {
     return this.getContext() !== null;
@@ -9659,7 +9150,7 @@ var PdfViewerAdapter = class {
     if (!context || pageNumber < 1) {
       return null;
     }
-    const childPage = context.child?.getPage?.(pageNumber)?.div;
+    const childPage = context.child && loadedPdfPage(context.child, pageNumber);
     if (childPage instanceof HTMLElement) {
       return childPage;
     }
@@ -9672,13 +9163,6 @@ var PdfViewerAdapter = class {
       return parsed;
     }
     return Math.max(1, this.pages(context).indexOf(page) + 1);
-  }
-  pageElementFromRect(rect, context = this.getContext()) {
-    if (!context) {
-      return null;
-    }
-    const element = context.viewRoot.doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    return element?.closest(PDF_PAGE_SELECTOR) ?? null;
   }
   async goToPage(pageNumber, options = {}) {
     const context = this.getContext();
@@ -9821,6 +9305,624 @@ var PdfViewerAdapter = class {
     return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.floor(value) : null;
   }
 };
+
+// src/pdf/textLayerAnchor.ts
+function textRangeFromSelection(pageEl, range) {
+  const start = textLayerNode(pageEl, range.startContainer);
+  const end = textLayerNode(pageEl, range.endContainer);
+  if (!start || !end) {
+    return null;
+  }
+  const beginIndex = Number.parseInt(start.dataset.idx ?? "", 10);
+  const endIndex = Number.parseInt(end.dataset.idx ?? "", 10);
+  if (!Number.isFinite(beginIndex) || !Number.isFinite(endIndex)) {
+    return null;
+  }
+  return {
+    beginIndex,
+    beginOffset: offsetWithin(start, range.startContainer, range.startOffset),
+    endIndex,
+    endOffset: offsetWithin(end, range.endContainer, range.endOffset)
+  };
+}
+function textLayerNode(pageEl, node) {
+  let current = node;
+  while (current && current !== pageEl) {
+    if (current.nodeType === 1 && current.dataset?.idx !== void 0) {
+      return current;
+    }
+    current = current.parentNode;
+  }
+  return null;
+}
+function offsetWithin(root, target, rangeOffset) {
+  if (root === target) {
+    const range = root.ownerDocument.createRange();
+    range.setStart(root, 0);
+    range.setEnd(root, rangeOffset);
+    return range.toString().length;
+  }
+  let offset = 0;
+  const iterator = root.ownerDocument.createNodeIterator(root, NodeFilter.SHOW_TEXT);
+  for (let node = iterator.nextNode(); node; node = iterator.nextNode()) {
+    if (node === target) {
+      return offset + rangeOffset;
+    }
+    offset += node.textContent?.length ?? 0;
+  }
+  return offset + rangeOffset;
+}
+
+// src/pdf/pdfSelection.ts
+var excluded = ".internal-embed, .pdf-embed, .sidebar, .modal-container, input, textarea, [contenteditable=true]";
+function pageFor(node, viewer) {
+  const element = node.nodeType === 1 ? node : node.parentElement;
+  const page = element?.closest(".textLayer")?.closest(".page[data-page-number]");
+  if (!page || element?.closest(excluded) || page.closest(".pdfViewer") !== viewer) return null;
+  return page;
+}
+function ownsPage(source, page, number) {
+  return loadedPdfPage(source.child, number) === page && page.isConnected && page.closest(".pdfViewer") === source.viewer;
+}
+function sourceCheck(source, pages) {
+  const { path, stat: { mtime, size } } = source.file;
+  const identities = new WeakSet([source.file, source.doc, source.leaf, source.viewer, source.child]);
+  const pdf = source.pdf;
+  if (pdf && typeof pdf === "object") identities.add(pdf);
+  const numbers = [...pages.keys()];
+  for (const page of pages.values()) {
+    identities.add(page);
+    const layer = page.querySelector(".textLayer");
+    if (layer) identities.add(layer);
+  }
+  const hasPdf = !!pdf;
+  return (next) => {
+    if (!next || !identities.has(next.file) || !identities.has(next.doc) || !identities.has(next.leaf) || !identities.has(next.viewer) || !identities.has(next.child) || next.file.path !== path || next.file.stat.mtime !== mtime || next.file.stat.size !== size || (hasPdf ? !next.pdf || typeof next.pdf !== "object" || !identities.has(next.pdf) : !!next.pdf)) return false;
+    return numbers.every((number) => {
+      const page = loadedPdfPage(next.child, number);
+      const layer = page?.querySelector(".textLayer");
+      return !!page && !!layer && identities.has(page) && identities.has(layer) && page.isConnected && Number(page.dataset.pageNumber) === number && page.closest(".pdfViewer") === next.viewer;
+    });
+  };
+}
+function takePdfSelection(source) {
+  const { doc, viewer, file } = source;
+  const selection = doc.getSelection();
+  const selectedText = selection?.toString().trim();
+  if (!selection || selection.isCollapsed || !selectedText || doc.activeElement?.matches("input, textarea, [contenteditable=true]")) return null;
+  const pages = /* @__PURE__ */ new Map();
+  const rects = [];
+  let textRange;
+  for (let i3 = 0; i3 < selection.rangeCount; i3++) {
+    const range = selection.getRangeAt(i3);
+    const first = pageFor(range.startContainer, viewer);
+    const last = pageFor(range.endContainer, viewer);
+    if (!first || !last) return null;
+    const start = Number(first.dataset.pageNumber);
+    const end = Number(last.dataset.pageNumber);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start || !ownsPage(source, first, start) || !ownsPage(source, last, end)) return null;
+    if (first === last) textRange ?? (textRange = textRangeFromSelection(first, range) ?? void 0);
+    let page = first;
+    for (let number = start; number <= end; number++) {
+      if (!page || Number(page.dataset.pageNumber) !== number || !ownsPage(source, page, number)) return null;
+      const layer = page.querySelector(".textLayer");
+      if (!layer || layer.closest(excluded) || !layer.hasChildNodes() || page === first && !layer.contains(range.startContainer) || page === last && !layer.contains(range.endContainer)) return null;
+      const part = range.cloneRange();
+      if (page !== first) part.setStart(layer, 0);
+      if (page !== last) part.setEnd(layer, layer.childNodes.length);
+      const box = page.getBoundingClientRect();
+      if (!box.width || !box.height) return null;
+      const before = rects.length;
+      for (const rect of Array.from(part.getClientRects())) {
+        if (rect.width < 1 || rect.height < 1) continue;
+        const x3 = rect.left + rect.width / 2, y3 = rect.top + rect.height / 2;
+        if (!(x3 >= box.left && x3 <= box.right && y3 >= box.top && y3 <= box.bottom)) return null;
+        const left = Math.max(0, (rect.left - box.left) / box.width);
+        const top = Math.max(0, (rect.top - box.top) / box.height);
+        const width = Math.min(1, (rect.right - box.left) / box.width) - left;
+        const height = Math.min(1, (rect.bottom - box.top) / box.height) - top;
+        rects.push({ pageNumber: number, left, top, width, height });
+      }
+      if (rects.length === before) return null;
+      pages.set(number, page);
+      page = page.nextElementSibling;
+    }
+  }
+  if (!rects.length) return null;
+  const intent = { file, anchor: { selectedText, rects, pageNumber: rects[0].pageNumber, textRange }, current: sourceCheck(source, pages) };
+  selection.removeAllRanges();
+  return intent;
+}
+
+// src/pdf/pdfAnnotationLayer.ts
+var PdfAnnotationLayer = class {
+  constructor(options) {
+    this.options = options;
+    this.root = null;
+    this.popover = null;
+    this.observer = null;
+    this.frame = null;
+    this.intent = null;
+    this.selectionDocument = null;
+    this.submitting = false;
+    this.currentPage = 0;
+    this.totalPages = 0;
+    this.progressSaveTimer = null;
+    this.sessionFilePath = "";
+    this.lifecycleHost = null;
+    this.resizeObserver = null;
+    this.renderRevision = 0;
+    this.disposed = false;
+    this.overlaySignature = "";
+    this.onSelectionChange = () => {
+      const selection = this.selectionDocument?.getSelection();
+      if (this.intent && selection && !selection.isCollapsed && selection.anchorNode?.parentElement?.closest(".textLayer")) {
+        this.intent = null;
+      }
+    };
+    this.scheduleRender = () => {
+      if (this.disposed) return;
+      this.renderRevision++;
+      if (this.frame !== null) {
+        return;
+      }
+      this.frame = requestAnimationFrame(() => {
+        this.frame = null;
+        void this.render();
+      });
+    };
+  }
+  get viewerAdapter() {
+    return this.options.viewerAdapter;
+  }
+  register() {
+    const { app, component } = this.options;
+    this.watchSelectionDocument();
+    component.registerEvent(app.workspace.on("file-open", () => this.changeSource()));
+    component.registerEvent(app.workspace.on("window-close", (_2, win) => {
+      if (this.selectionDocument?.defaultView === win) this.changeSource();
+    }));
+    const sourceChanged = (file) => {
+      if (this.intent?.file === file || app.workspace.getActiveFile() === file) this.changeSource();
+    };
+    component.registerEvent(app.vault.on("rename", sourceChanged));
+    component.registerEvent(app.vault.on("modify", sourceChanged));
+    component.registerEvent(app.vault.on("delete", sourceChanged));
+    this.options.component.registerDomEvent(document, "click", (event) => {
+      void this.handleClick(event);
+    });
+    this.options.component.registerEvent(
+      this.options.app.workspace.on("active-leaf-change", () => {
+        this.changeSource();
+        this.scheduleRender();
+      })
+    );
+    this.options.component.registerEvent(
+      this.options.app.workspace.on("layout-change", () => this.scheduleRender())
+    );
+    this.options.component.registerDomEvent(document, "scroll", (event) => {
+      if (this.lifecycleHost && event.target instanceof Node && this.lifecycleHost.contains(event.target)) {
+        this.updateCurrentPage();
+        this.scheduleRender();
+      }
+    }, { passive: true, capture: true });
+    this.observer = new MutationObserver((records) => {
+      if (records.some((record) => !isPdfOverlayMutation(record))) this.scheduleRender();
+    });
+    if (typeof ResizeObserver !== "undefined") this.resizeObserver = new ResizeObserver(() => this.scheduleRender());
+    this.options.component.register(() => this.destroy());
+    this.scheduleRender();
+  }
+  watchSelectionDocument() {
+    const doc = this.disposed ? null : this.viewerAdapter.getLeafDocument();
+    if (doc === this.selectionDocument) return;
+    this.selectionDocument?.removeEventListener("selectionchange", this.onSelectionChange);
+    this.selectionDocument = doc;
+    doc?.addEventListener("selectionchange", this.onSelectionChange);
+  }
+  changeSource() {
+    this.intent = null;
+    const previous = this.selectionDocument;
+    this.watchSelectionDocument();
+    for (const doc of /* @__PURE__ */ new Set([previous, this.selectionDocument])) {
+      const selection = doc?.getSelection();
+      if (selection?.anchorNode?.parentElement?.closest(".workspace-leaf-content[data-type='pdf'] .textLayer")) {
+        selection.removeAllRanges();
+      }
+    }
+  }
+  beginSelection() {
+    if (this.disposed) return null;
+    this.watchSelectionDocument();
+    const source = this.viewerAdapter.getSelectionContext();
+    const intent = source && takePdfSelection(source);
+    if (!intent) {
+      new import_obsidian7.Notice("\u8BF7\u5728\u5F53\u524D PDF \u4E2D\u91CD\u65B0\u9009\u4E2D\u6587\u5B57\u3002");
+      return null;
+    }
+    this.intent = intent;
+    this.submitting = false;
+    return this.intent;
+  }
+  cancelSelection(intent) {
+    if (this.intent === intent) this.intent = null;
+  }
+  async submit(intent, add) {
+    const valid = () => !this.disposed && this.intent === intent && intent.current(this.viewerAdapter.getSelectionContext());
+    if (this.submitting && this.intent === intent) return false;
+    if (!valid()) {
+      new import_obsidian7.Notice("PDF \u6216\u9009\u533A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u9009\u4E2D\u6587\u5B57\u3002");
+      return false;
+    }
+    this.submitting = true;
+    try {
+      await add(valid);
+      this.scheduleRender();
+      return true;
+    } catch (error) {
+      if (!valid()) new import_obsidian7.Notice("PDF \u6216\u9009\u533A\u5DF2\u53D8\u5316\uFF0C\u8BF7\u6838\u5BF9\u6279\u6CE8\u540E\u91CD\u65B0\u9009\u62E9\u3002");
+      else {
+        new import_obsidian7.Notice("\u672A\u80FD\u786E\u8BA4 PDF \u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u8BF7\u6838\u5BF9\u6279\u6CE8\u5217\u8868\u540E\u518D\u64CD\u4F5C\u3002");
+        console.error("yh-inklight: PDF annotation not confirmed", error);
+      }
+      return false;
+    } finally {
+      this.cancelSelection(intent);
+    }
+  }
+  async createHighlight(color) {
+    const intent = this.beginSelection();
+    if (!intent) return false;
+    return this.submit(intent, (valid) => this.options.addHighlight(intent.file, {
+      id: crypto.randomUUID(),
+      color,
+      anchor: intent.anchor,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    }, valid));
+  }
+  async createComment(intent, color, content, author, title = "", tagId, tagLabelSnapshot) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    return this.submit(intent, (valid) => this.options.addComment(intent.file, {
+      id: crypto.randomUUID(),
+      anchor: intent.anchor,
+      title,
+      tagId,
+      tagLabelSnapshot,
+      content,
+      color,
+      position: { offsetX: 0, offsetY: 0 },
+      collapsed: false,
+      author,
+      createdAt: now,
+      updatedAt: now,
+      replies: [],
+      resolved: false
+    }, valid));
+  }
+  isPdfActive() {
+    return this.viewerAdapter.isPdfActive();
+  }
+  refresh() {
+    this.scheduleRender();
+  }
+  /** 实时计算当前视口中心的页码（不依赖缓存的 currentPage）。 */
+  computeCurrentPage() {
+    return this.viewerAdapter.getCurrentPageNumber();
+  }
+  /** 当前正在阅读的页码（供主命令调用）。 */
+  getCurrentPageNumber() {
+    const live = this.computeCurrentPage();
+    if (live >= 1) {
+      this.currentPage = live;
+    }
+    return this.currentPage;
+  }
+  /** 当前打开的 PDF 文件（供主命令调用）。 */
+  getActiveFile() {
+    return this.viewerAdapter.getActiveFile();
+  }
+  // ===== PDF 目录（Phase 5 P3） =====
+  /** 获取 PDF 大纲/目录（来自 pdf.js）。 */
+  async getOutline() {
+    const result = [];
+    try {
+      const pdfViewerApp = window.PDFViewerApp;
+      const pdfViewer = pdfViewerApp?.pdfViewer;
+      const pdfDocument = pdfViewer?.pdfDocument;
+      if (!pdfDocument?.getOutline) return result;
+      const outline = await pdfDocument.getOutline();
+      if (!Array.isArray(outline)) return result;
+      for (const item of outline) {
+        const title = String(item.title ?? "");
+        if (!title) continue;
+        const pageNum = await this.outlineDestToPage(item);
+        const children = [];
+        if (Array.isArray(item.items)) {
+          for (const child of item.items) {
+            const childTitle = String(child.title ?? "");
+            if (!childTitle) continue;
+            children.push({ title: childTitle, pageNumber: await this.outlineDestToPage(child) });
+          }
+        }
+        result.push({ title, pageNumber: pageNum, children });
+      }
+    } catch (e3) {
+      console.warn("yh-inklight: PDF getOutline failed", e3);
+    }
+    return result;
+  }
+  /** 解析 pdf.js outline item 的目标页码。 */
+  async outlineDestToPage(item) {
+    try {
+      const dest = item.dest;
+      if (typeof dest === "string") {
+        const pdfViewerApp = window.PDFViewerApp;
+        const pdfViewer = pdfViewerApp?.pdfViewer;
+        const pdfDocument = pdfViewer?.pdfDocument;
+        if (pdfDocument?.getPageIndex) {
+          const idx = await pdfDocument.getPageIndex(dest);
+          return idx >= 0 ? idx + 1 : 0;
+        }
+      }
+      if (Array.isArray(dest) && dest.length > 0) {
+        const ref = dest[0];
+        if (ref?.num !== void 0) {
+          const pdfViewerApp = window.PDFViewerApp;
+          const pdfViewer = pdfViewerApp?.pdfViewer;
+          const pdfDocument = pdfViewer?.pdfDocument;
+          if (pdfDocument?.getPageIndex) {
+            const idx = await pdfDocument.getPageIndex(ref);
+            return idx >= 0 ? idx + 1 : 0;
+          }
+        }
+      }
+    } catch {
+    }
+    return 0;
+  }
+  // ===== PDF 阅读进度（Phase 5 P1） =====
+  /** 从 sidecar 恢复上次阅读位置并跳转到对应页面。 */
+  async restoreProgress() {
+    const file = this.activePdfFile();
+    if (!file) return;
+    const progress = await this.options.getProgress(file);
+    if (!progress || progress.pageNumber < 1) return;
+    await this.viewerAdapter.goToPage(progress.pageNumber, { flash: true, block: "center" });
+    this.currentPage = progress.pageNumber;
+  }
+  /** 保存当前阅读进度到 sidecar（防抖 2 秒）。 */
+  debouncedSaveProgress() {
+    if (!this.options.getSettings().pdfProgressTracking) {
+      return;
+    }
+    if (this.progressSaveTimer !== null) {
+      window.clearTimeout(this.progressSaveTimer);
+    }
+    this.progressSaveTimer = window.setTimeout(async () => {
+      this.progressSaveTimer = null;
+      const file = this.activePdfFile();
+      if (!file || this.currentPage < 1) return;
+      const allPages = this.pages();
+      await this.options.saveProgress(file, {
+        pageNumber: this.currentPage,
+        totalPages: allPages.length,
+        percent: allPages.length > 0 ? this.currentPage / allPages.length : 0,
+        lastRead: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }, 2e3);
+  }
+  /** 在 active-leaf-change 或 scroll 时更新 currentPage 并触发保存。 */
+  updateCurrentPage() {
+    const viewer = this.activeViewer();
+    if (!viewer) return;
+    const state = this.viewerAdapter.getViewState();
+    if (!state || state.page < 1) return;
+    this.totalPages = state.totalPages;
+    const closestPage = state.page;
+    if (closestPage !== this.currentPage && closestPage >= 1) {
+      this.currentPage = closestPage;
+      this.debouncedSaveProgress();
+    }
+  }
+  destroy() {
+    this.disposed = true;
+    this.changeSource();
+    this.renderRevision++;
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame);
+    }
+    if (this.progressSaveTimer !== null) {
+      window.clearTimeout(this.progressSaveTimer);
+    }
+    this.observer?.disconnect();
+    this.resizeObserver?.disconnect();
+    this.lifecycleHost = null;
+    this.root?.remove();
+    this.popover?.remove();
+  }
+  async render() {
+    const revision = this.renderRevision;
+    if (this.disposed) return;
+    const context = this.viewerAdapter.getContext();
+    if (!context) {
+      this.observer?.disconnect();
+      this.resizeObserver?.disconnect();
+      this.lifecycleHost = null;
+      this.root?.remove();
+      this.root = null;
+      return;
+    }
+    const { file, viewerEl: viewer } = context;
+    this.attachViewerLifecycle(context.viewerEl);
+    const document2 = await this.options.getDocument(file);
+    const current = this.viewerAdapter.getContext();
+    if (this.disposed || revision !== this.renderRevision || current?.viewerEl !== viewer || current.file.path !== file.path) return;
+    const host = viewer.closest(".workspace-leaf-content") ?? viewer;
+    if (!host.classList.contains("yh-pdf-host")) host.addClass("yh-pdf-host");
+    if (!this.root || this.root.parentElement !== host) {
+      this.root?.remove();
+      this.root = host.createDiv({ cls: "yh-pdf-layer" });
+      this.overlaySignature = "";
+    }
+    this.renderHighlights(host, document2);
+    this.totalPages = this.pages().length;
+    if (this.sessionFilePath !== (file?.path ?? "")) {
+      this.sessionFilePath = file?.path ?? "";
+      void this.restoreProgress();
+    }
+  }
+  renderHighlights(host, document2) {
+    if (!this.root) {
+      return;
+    }
+    const hostRect = host.getBoundingClientRect();
+    const viewerRect = this.lifecycleHost?.getBoundingClientRect();
+    const pages = new Map(this.pages().map((page) => [this.pageNumber(page), page]));
+    const pageRects = /* @__PURE__ */ new Map();
+    const overlays = [];
+    const annotations = [...document2.pdfHighlights, ...document2.pdfComments].filter((item) => !item.orphaned);
+    for (const annotation of annotations) {
+      for (const rect of annotation.anchor.rects) {
+        const page = pages.get(rect.pageNumber);
+        if (!page) {
+          continue;
+        }
+        let pageRect = pageRects.get(rect.pageNumber);
+        if (!pageRect) {
+          pageRect = page.getBoundingClientRect();
+          pageRects.set(rect.pageNumber, pageRect);
+        }
+        if (viewerRect && (pageRect.bottom < viewerRect.top - 200 || pageRect.top > viewerRect.bottom + 200)) continue;
+        overlays.push({
+          id: annotation.id,
+          color: annotation.color,
+          left: pageRect.left - hostRect.left + rect.left * pageRect.width,
+          top: pageRect.top - hostRect.top + rect.top * pageRect.height,
+          width: rect.width * pageRect.width,
+          height: rect.height * pageRect.height
+        });
+      }
+    }
+    const signature = JSON.stringify(overlays);
+    if (signature === this.overlaySignature && this.root.childElementCount === overlays.length) return;
+    const fragment = this.root.ownerDocument.createDocumentFragment();
+    for (const overlay of overlays) {
+      const highlight = this.root.ownerDocument.createElement("div");
+      highlight.className = `yh-pdf-highlight yh-pdf-highlight--${overlay.color}`;
+      highlight.dataset.yhId = overlay.id;
+      highlight.dataset.yhColor = overlay.color;
+      for (const name of ["left", "top", "width", "height"]) highlight.style[name] = `${overlay[name]}px`;
+      highlight.style.setProperty("background-color", pdfHighlightBackground(overlay.color), "important");
+      fragment.appendChild(highlight);
+    }
+    this.observer?.disconnect();
+    this.root.replaceChildren(fragment);
+    this.overlaySignature = signature;
+    this.observeViewer();
+  }
+  attachViewerLifecycle(host) {
+    if (this.lifecycleHost === host) {
+      return;
+    }
+    this.observer?.disconnect();
+    this.resizeObserver?.disconnect();
+    this.lifecycleHost = host;
+    this.observeViewer();
+    this.resizeObserver?.observe(host);
+  }
+  observeViewer() {
+    if (!this.disposed && this.lifecycleHost) this.observer?.observe(this.lifecycleHost, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style"]
+    });
+  }
+  async handleClick(event) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+    const highlight = target.closest(".yh-pdf-highlight");
+    if (!highlight) {
+      if (!target.closest(".yh-pdf-popover")) {
+        this.hidePopover();
+      }
+      return;
+    }
+    const file = this.activePdfFile();
+    const id = highlight.dataset.yhId;
+    if (!file || !id) {
+      return;
+    }
+    const document2 = this.options.getCachedDocument(file.path) ?? await this.options.getDocument(file);
+    const annotation = document2.pdfComments.find((item) => item.id === id) ?? document2.pdfHighlights.find((item) => item.id === id);
+    if (!annotation) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.showPopover(file.path, highlight.getBoundingClientRect(), annotation);
+  }
+  showPopover(sourcePath, rect, annotation) {
+    this.hidePopover();
+    this.popover = document.body.createDiv({ cls: "yh-pdf-popover yh-annotation-popover is-visible" });
+    const header = this.popover.createDiv({ cls: "yh-popover-header" });
+    header.createSpan({ cls: "yh-popover-title", text: `PDF \u7B2C ${annotation.anchor.pageNumber} \u9875` });
+    const close = header.createEl("button", { cls: "yh-icon-button", attr: { type: "button", title: "\u5173\u95ED" } });
+    (0, import_obsidian7.setIcon)(close, "x");
+    close.addEventListener("click", () => this.hidePopover());
+    const card = this.popover.createDiv({
+      cls: "yh-popover-card",
+      attr: { "data-yh-color": annotation.color, "data-yh-id": annotation.id }
+    });
+    card.createDiv({ cls: "yh-popover-quote", text: annotation.anchor.selectedText });
+    if ("content" in annotation && annotation.content) {
+      const body = card.createDiv({ cls: "yh-popover-body" });
+      import_obsidian7.MarkdownRenderer.render(this.options.app, annotation.content, body, sourcePath, this.options.component);
+    }
+    const width = Math.min(320, window.innerWidth - 24);
+    this.popover.style.width = `${width}px`;
+    this.popover.style.left = `${Math.max(12, Math.min(window.innerWidth - width - 12, rect.left))}px`;
+    this.popover.style.top = `${Math.max(12, Math.min(window.innerHeight - 240, rect.bottom + 8))}px`;
+  }
+  hidePopover() {
+    this.popover?.remove();
+    this.popover = null;
+  }
+  pages() {
+    return this.viewerAdapter.pages();
+  }
+  pageNumber(page) {
+    return this.viewerAdapter.pageNumber(page);
+  }
+  activeViewer() {
+    return this.viewerAdapter.getContext()?.viewerEl ?? null;
+  }
+  activePdfFile() {
+    return this.viewerAdapter.getActiveFile();
+  }
+};
+function isPdfOverlayMutation(record) {
+  const own = (node) => {
+    const element = node.nodeType === 1 ? node : node.parentElement;
+    return Boolean(element?.closest(".yh-pdf-layer, .yh-pdf-popover"));
+  };
+  if (own(record.target)) return true;
+  const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
+  return changed.length > 0 && changed.every(own);
+}
+function pdfHighlightBackground(color) {
+  const colors = {
+    yellow: "rgba(255, 213, 0, 0.35)",
+    orange: "rgba(255, 140, 0, 0.35)",
+    pink: "rgba(255, 105, 180, 0.35)",
+    green: "rgba(82, 196, 26, 0.35)",
+    blue: "rgba(22, 119, 255, 0.35)",
+    purple: "rgba(114, 46, 209, 0.35)"
+  };
+  return colors[color] ?? colors.yellow;
+}
 
 // src/links/annotationLinkService.ts
 var import_obsidian8 = require("obsidian");
@@ -10896,10 +10998,10 @@ var AnnotationStore = class {
       return !!result;
     });
   }
-  async mutateDocument(file, updater) {
+  async mutateDocument(file, updater, sourceValid) {
     const path = file.path;
     return this.enqueueDocument(path, async () => {
-      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file && (sourceValid?.() ?? true);
       if (!valid()) throw new Error("\u6765\u6E90\u5DF2\u6539\u540D\uFF0C\u8BF7\u91CD\u8BD5");
       const base = this.documents.get(this.toCacheKey(path)) ?? await this.readDocumentFromDisk(file);
       let intended;
@@ -11022,19 +11124,19 @@ var AnnotationStore = class {
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
     }));
   }
-  async addPdfHighlight(file, highlight) {
+  async addPdfHighlight(file, highlight, valid) {
     return this.mutateDocument(file, (document2) => ({
       ...document2,
       pdfHighlights: [...document2.pdfHighlights, highlight].sort((a3, b3) => a3.anchor.pageNumber - b3.anchor.pageNumber),
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
-    }));
+    }), valid);
   }
-  async addPdfComment(file, comment) {
+  async addPdfComment(file, comment, valid) {
     return this.mutateDocument(file, (document2) => ({
       ...document2,
       pdfComments: [...document2.pdfComments, comment].sort((a3, b3) => a3.anchor.pageNumber - b3.anchor.pageNumber),
       lastModified: (/* @__PURE__ */ new Date()).toISOString()
-    }));
+    }), valid);
   }
   async updatePdfComment(file, comment, before) {
     return this.mutateDocument(file, (document2) => ({
@@ -17067,8 +17169,8 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.repair = new AnchorRepairView(this.app, this.store, (file) => this.refreshAnnotations(file));
     this.toolbar = new SelectionToolbar({
       repair: this.repair,
-      onHighlight: (color) => this.createHighlight(color),
-      onComment: () => this.createComment(),
+      onHighlight: (color, pdf) => this.createHighlight(color, pdf),
+      onComment: (pdf) => this.createComment(pdf),
       onCopy: () => this.copySelection(),
       onOpenSidebar: () => this.activateSidebar()
     });
@@ -17080,13 +17182,13 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
       getSettings: () => this.settings,
       getDocument: (file) => this.store.getDocument(file),
       getCachedDocument: (filePath) => this.store.getCachedDocument(filePath),
-      addHighlight: async (file, highlight) => {
-        await this.store.addPdfHighlight(file, highlight);
+      addHighlight: async (file, highlight, valid) => {
+        await this.store.addPdfHighlight(file, highlight, valid);
         await this.refreshAnnotations();
         this.offerAnnotationUndo(file, highlight.id, "\u9AD8\u4EAE");
       },
-      addComment: async (file, comment) => {
-        await this.store.addPdfComment(file, comment);
+      addComment: async (file, comment, valid) => {
+        await this.store.addPdfComment(file, comment, valid);
         await this.refreshAnnotations();
         this.offerAnnotationUndo(file, comment.id, "\u6279\u6CE8");
       },
@@ -17436,12 +17538,6 @@ ${lines.slice(0, 8).join("\n")}`);
         void this.bookCoverCache.removeUnder(oldPath);
       }
     }));
-    this.registerDomEvent(document, "selectionchange", () => this.toolbar.showForSelection());
-    this.registerDomEvent(document, "mousedown", (event) => {
-      if (!(event.target instanceof HTMLElement) || !event.target.closest(".yh-selection-toolbar")) {
-        window.setTimeout(() => this.toolbar.showForSelection(), 0);
-      }
-    });
     this.registerDomEvent(document, "click", (event) => {
       void this.handleAnnotationClick(event);
     });
@@ -17492,10 +17588,14 @@ ${lines.slice(0, 8).join("\n")}`);
       })
     );
   }
-  async createHighlight(color) {
-    if (this.pdfLayer.isPdfActive()) {
-      await this.pdfLayer.createHighlight(color);
+  targetsPdf(fromPdfToolbar) {
+    const workspace = this.app.workspace;
+    return fromPdfToolbar || workspace.activeLeaf?.view.getViewType() === "pdf" || workspace.getActiveFile()?.extension.toLowerCase() === "pdf" || !!activeDocument.getSelection()?.anchorNode?.parentElement?.closest(".pdf-embed, .pdf-container, .pdf-viewer");
+  }
+  async createHighlight(color, fromPdfToolbar = false) {
+    if (this.targetsPdf(fromPdfToolbar)) {
       this.toolbar.hide();
+      await this.pdfLayer.createHighlight(color);
       return;
     }
     const snapshot = await this.resolveSelection();
@@ -17518,20 +17618,31 @@ ${lines.slice(0, 8).join("\n")}`);
     this.offerAnnotationUndo(file, highlight.id, "\u9AD8\u4EAE");
     this.toolbar.hide();
   }
-  async createComment() {
-    if (this.pdfLayer.isPdfActive()) {
-      const note2 = await new CommentModal(this.app, this.settings.annotationTags, "", "").openAndRead();
-      if (note2 !== null) {
-        await this.pdfLayer.createComment(
-          this.settings.defaultHighlightColor,
-          note2.content,
-          this.settings.defaultAuthor,
-          note2.legacyTitle,
-          note2.tagId,
-          note2.tagLabelSnapshot
-        );
-      }
+  async createComment(fromPdfToolbar = false) {
+    if (this.targetsPdf(fromPdfToolbar)) {
       this.toolbar.hide();
+      const intent = this.pdfLayer.beginSelection();
+      if (!intent) return;
+      try {
+        await new CommentModal(
+          this.app,
+          this.settings.annotationTags,
+          "",
+          "",
+          void 0,
+          (note2) => this.pdfLayer.createComment(
+            intent,
+            this.settings.defaultHighlightColor,
+            note2.content,
+            this.settings.defaultAuthor,
+            note2.legacyTitle,
+            note2.tagId,
+            note2.tagLabelSnapshot
+          )
+        ).openAndRead();
+      } finally {
+        this.pdfLayer.cancelSelection(intent);
+      }
       return;
     }
     const snapshot = await this.resolveSelection();
@@ -18073,12 +18184,13 @@ var ConfirmReadingNoteBindingModal = class extends import_obsidian25.Modal {
   }
 };
 var CommentModal = class extends import_obsidian25.Modal {
-  constructor(app, tags, initialTitle, initialContent, initialTagId) {
+  constructor(app, tags, initialTitle, initialContent, initialTagId, submitPdf) {
     super(app);
     this.tags = tags;
     this.initialTitle = initialTitle;
     this.initialContent = initialContent;
     this.initialTagId = initialTagId;
+    this.submitPdf = submitPdf;
     this.value = null;
   }
   openAndRead() {
@@ -18111,15 +18223,34 @@ var CommentModal = class extends import_obsidian25.Modal {
     const cancel = actions.createEl("button", { text: "\u53D6\u6D88", cls: "yh-modal-cancel", attr: { type: "button" } });
     const save = actions.createEl("button", { text: "\u4FDD\u5B58", cls: "yh-modal-save", attr: { type: "button" } });
     const cancelValue = () => {
+      if (cancel.disabled) return;
       this.value = null;
       this.close();
     };
     const saveValue = () => {
+      if (save.disabled) return;
       const tag = this.tags.find((item) => item.id === tagSelect.value);
       if (!tag) {
         return;
       }
-      this.value = { tagId: tag.id, tagLabelSnapshot: tag.name, legacyTitle: legacyTitleForTag(tag.id), content: input.value.trim() };
+      const value = { tagId: tag.id, tagLabelSnapshot: tag.name, legacyTitle: legacyTitleForTag(tag.id), content: input.value.trim() };
+      if (this.submitPdf) {
+        save.disabled = cancel.disabled = input.readOnly = tagSelect.disabled = true;
+        void this.submitPdf(value).then((saved) => {
+          if (!this.contentEl.isConnected) return;
+          if (saved) {
+            this.value = value;
+            this.close();
+            return;
+          }
+          cancel.disabled = input.readOnly = false;
+          cancel.setText("\u5173\u95ED");
+          this.contentEl.createEl("p", { text: "\u672A\u786E\u8BA4\u4FDD\u5B58\u3002\u8BF7\u5148\u590D\u5236\u8349\u7A3F\uFF0C\u6838\u5BF9\u539F PDF \u540E\u91CD\u65B0\u9009\u62E9\u6587\u5B57\u3002", attr: { role: "alert" } });
+          input.focus();
+        });
+        return;
+      }
+      this.value = value;
       this.close();
     };
     cancel.addEventListener("click", cancelValue);

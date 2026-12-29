@@ -29,8 +29,8 @@ export function textRangeFromSelection(pageEl: HTMLElement, range: Range): PdfTe
 function textLayerNode(pageEl: HTMLElement, node: Node): HTMLElement | null {
   let current: Node | null = node;
   while (current && current !== pageEl) {
-    if (current instanceof HTMLElement && current.dataset.idx !== undefined) {
-      return current;
+    if (current.nodeType === 1 && (current as HTMLElement).dataset?.idx !== undefined) {
+      return current as HTMLElement;
     }
     current = current.parentNode;
   }
@@ -38,8 +38,15 @@ function textLayerNode(pageEl: HTMLElement, node: Node): HTMLElement | null {
 }
 
 function offsetWithin(root: HTMLElement, target: Node, rangeOffset: number): number {
+  // A selection of the whole span uses child indexes, not character offsets.
+  if (root === target) {
+    const range = root.ownerDocument.createRange();
+    range.setStart(root, 0);
+    range.setEnd(root, rangeOffset);
+    return range.toString().length;
+  }
   let offset = 0;
-  const iterator = document.createNodeIterator(root, NodeFilter.SHOW_TEXT);
+  const iterator = root.ownerDocument.createNodeIterator(root, NodeFilter.SHOW_TEXT);
   for (let node = iterator.nextNode(); node; node = iterator.nextNode()) {
     if (node === target) {
       return offset + rangeOffset;

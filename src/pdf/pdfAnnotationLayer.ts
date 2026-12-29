@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian workspace/vault、PDF viewer DOM selection、storage/types 的 PDF 注释模型
  * [OUTPUT]: 对外提供 PdfAnnotationLayer，在 PDF 页面上绘制非侵入式高亮与弹层批注
- * [POS]: PDF 选区与可见页投影；仅观察当前 viewer，隔离自身 DOM 并拒绝过期异步渲染
+ * [POS]: PDF 单次选区意图与可见页投影；仅观察当前 viewer，隔离自身 DOM 并拒绝过期异步渲染
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -11,13 +11,12 @@ import {
   AnnotationColor,
   AnnotationPluginSettings,
   FileAnnotationDocument,
-  PdfAnchor,
   PdfCommentAnnotation,
   PdfHighlightAnnotation,
   PdfReadingProgress,
 } from "../storage/types";
 import { PdfViewerAdapter } from "./pdfViewerAdapter";
-import { textRangeFromSelection } from "./textLayerAnchor";
+import { PdfSelectionIntent, takePdfSelection } from "./pdfSelection";
 
 interface PdfAnnotationLayerOptions {
   app: App;
@@ -25,8 +24,8 @@ interface PdfAnnotationLayerOptions {
   getSettings: () => AnnotationPluginSettings;
   getDocument: (file: TFile) => Promise<FileAnnotationDocument>;
   getCachedDocument: (filePath: string) => FileAnnotationDocument | null;
-  addHighlight: (file: TFile, highlight: PdfHighlightAnnotation) => Promise<void>;
-  addComment: (file: TFile, comment: PdfCommentAnnotation) => Promise<void>;
+  addHighlight: (file: TFile, highlight: PdfHighlightAnnotation, valid: () => boolean) => Promise<void>;
+  addComment: (file: TFile, comment: PdfCommentAnnotation, valid: () => boolean) => Promise<void>;
   updateComment: (file: TFile, comment: PdfCommentAnnotation) => Promise<void>;
   deleteAnnotation: (file: TFile, annotationId: string) => Promise<void>;
   saveProgress: (file: TFile, progress: PdfReadingProgress) => Promise<void>;
@@ -34,19 +33,14 @@ interface PdfAnnotationLayerOptions {
   viewerAdapter: PdfViewerAdapter;
 }
 
-interface PdfSelectionSnapshot {
-  file: TFile;
-  anchor: PdfAnchor;
-}
-
-const PDF_VIEWER_SELECTOR = ".pdf-container, .pdf-viewer, .pdf-embed, .workspace-leaf-content[data-type='pdf']";
-
 export class PdfAnnotationLayer {
   private root: HTMLElement | null = null;
   private popover: HTMLElement | null = null;
   private observer: MutationObserver | null = null;
   private frame: number | null = null;
-  private lastSelection: PdfSelectionSnapshot | null = null;
+  private intent: PdfSelectionIntent | null = null;
+  private selectionDocument: Document | null = null;
+  private submitting = false;
   private currentPage = 0;
   private totalPages = 0;
   private progressSaveTimer: number | null = null;
@@ -64,15 +58,24 @@ export class PdfAnnotationLayer {
   }
 
   register(): void {
-    this.options.component.registerDomEvent(document, "selectionchange", () => this.captureSelection());
-    this.options.component.registerDomEvent(document, "mouseup", () => {
-      window.setTimeout(() => this.captureSelection(), 10);
-    });
+    const { app, component } = this.options;
+    this.watchSelectionDocument();
+    component.registerEvent(app.workspace.on("file-open", () => this.changeSource()));
+    component.registerEvent(app.workspace.on("window-close", (_, win) => {
+      if (this.selectionDocument?.defaultView === win) this.changeSource();
+    }));
+    const sourceChanged = (file: unknown) => {
+      if (this.intent?.file === file || app.workspace.getActiveFile() === file) this.changeSource();
+    };
+    component.registerEvent(app.vault.on("rename", sourceChanged));
+    component.registerEvent(app.vault.on("modify", sourceChanged));
+    component.registerEvent(app.vault.on("delete", sourceChanged));
     this.options.component.registerDomEvent(document, "click", (event) => {
       void this.handleClick(event);
     });
     this.options.component.registerEvent(
       this.options.app.workspace.on("active-leaf-change", () => {
+        this.changeSource();
         this.scheduleRender();
       }),
     );
@@ -95,25 +98,89 @@ export class PdfAnnotationLayer {
     this.scheduleRender();
   }
 
-  async createHighlight(color: AnnotationColor): Promise<boolean> {
-    const snapshot = this.resolveSelection();
-    if (!snapshot) {
-      new Notice("请先在 PDF 中选中文本。");
-      return true;
+  private readonly onSelectionChange = (): void => {
+    const selection = this.selectionDocument?.getSelection();
+    if (this.intent && selection && !selection.isCollapsed && selection.anchorNode?.parentElement?.closest(".textLayer")) {
+      this.intent = null;
     }
+  };
 
-    await this.options.addHighlight(snapshot.file, {
+  private watchSelectionDocument(): void {
+    const doc = this.disposed ? null : this.viewerAdapter.getLeafDocument();
+    if (doc === this.selectionDocument) return;
+    this.selectionDocument?.removeEventListener("selectionchange", this.onSelectionChange);
+    this.selectionDocument = doc;
+    doc?.addEventListener("selectionchange", this.onSelectionChange);
+  }
+
+  private changeSource(): void {
+    this.intent = null;
+    const previous = this.selectionDocument;
+    this.watchSelectionDocument();
+    // A background leaf can retain a native DOM selection when switching back.
+    for (const doc of new Set([previous, this.selectionDocument])) {
+      const selection = doc?.getSelection();
+      if (selection?.anchorNode?.parentElement?.closest(".workspace-leaf-content[data-type='pdf'] .textLayer")) {
+        selection.removeAllRanges();
+      }
+    }
+  }
+
+  beginSelection(): PdfSelectionIntent | null {
+    if (this.disposed) return null;
+    this.watchSelectionDocument();
+    const source = this.viewerAdapter.getSelectionContext();
+    const intent = source && takePdfSelection(source);
+    if (!intent) {
+      new Notice("请在当前 PDF 中重新选中文字。");
+      return null;
+    }
+    this.intent = intent;
+    this.submitting = false;
+    return this.intent;
+  }
+
+  cancelSelection(intent: PdfSelectionIntent): void {
+    if (this.intent === intent) this.intent = null;
+  }
+
+  private async submit(intent: PdfSelectionIntent, add: (valid: () => boolean) => Promise<void>): Promise<boolean> {
+    const valid = () => !this.disposed && this.intent === intent && intent.current(this.viewerAdapter.getSelectionContext());
+    if (this.submitting && this.intent === intent) return false;
+    if (!valid()) {
+      new Notice("PDF 或选区已变化，请重新选中文字。");
+      return false;
+    }
+    this.submitting = true;
+    try {
+      await add(valid);
+      this.scheduleRender();
+      return true;
+    } catch (error) {
+      if (!valid()) new Notice("PDF 或选区已变化，请核对批注后重新选择。");
+      else {
+        new Notice("未能确认 PDF 批注已保存，请核对批注列表后再操作。");
+        console.error("yh-inklight: PDF annotation not confirmed", error);
+      }
+      return false;
+    } finally {
+      this.cancelSelection(intent);
+    }
+  }
+
+  async createHighlight(color: AnnotationColor): Promise<boolean> {
+    const intent = this.beginSelection();
+    if (!intent) return false;
+    return this.submit(intent, valid => this.options.addHighlight(intent.file, {
       id: crypto.randomUUID(),
       color,
-      anchor: snapshot.anchor,
+      anchor: intent.anchor,
       createdAt: new Date().toISOString(),
-    });
-    this.clearSelection();
-    this.scheduleRender();
-    return true;
+    }, valid));
   }
 
   async createComment(
+    intent: PdfSelectionIntent,
     color: AnnotationColor,
     content: string,
     author: string,
@@ -121,16 +188,10 @@ export class PdfAnnotationLayer {
     tagId?: string,
     tagLabelSnapshot?: string,
   ): Promise<boolean> {
-    const snapshot = this.resolveSelection();
-    if (!snapshot) {
-      new Notice("请先在 PDF 中选中文本。");
-      return true;
-    }
-
     const now = new Date().toISOString();
-    await this.options.addComment(snapshot.file, {
+    return this.submit(intent, valid => this.options.addComment(intent.file, {
       id: crypto.randomUUID(),
-      anchor: snapshot.anchor,
+      anchor: intent.anchor,
       title,
       tagId,
       tagLabelSnapshot,
@@ -143,10 +204,7 @@ export class PdfAnnotationLayer {
       updatedAt: now,
       replies: [],
       resolved: false,
-    });
-    this.clearSelection();
-    this.scheduleRender();
-    return true;
+    }, valid));
   }
 
   isPdfActive(): boolean {
@@ -289,6 +347,7 @@ export class PdfAnnotationLayer {
 
   destroy(): void {
     this.disposed = true;
+    this.changeSource();
     this.renderRevision++;
     if (this.frame !== null) {
       cancelAnimationFrame(this.frame);
@@ -412,68 +471,6 @@ export class PdfAnnotationLayer {
     });
   }
 
-  private captureSelection(): void {
-    const file = this.activePdfFile();
-    if (!file) {
-      return;
-    }
-
-    const selection = window.getSelection();
-    const selectedText = selection?.toString().trim() ?? "";
-    if (!selection || selection.rangeCount === 0 || !selectedText) {
-      return;
-    }
-
-    const container = selectionContainer(selection);
-    if (!container?.closest(PDF_VIEWER_SELECTOR)) {
-      return;
-    }
-
-    const anchor = this.anchorFromSelection(selection, selectedText);
-    if (anchor) {
-      this.lastSelection = { file, anchor };
-    }
-  }
-
-  private anchorFromSelection(selection: Selection, selectedText: string): PdfAnchor | null {
-    const rects: PdfAnchor["rects"] = [];
-    let textRange: PdfAnchor["textRange"];
-    for (let index = 0; index < selection.rangeCount; index += 1) {
-      const range = selection.getRangeAt(index);
-      for (const rect of Array.from(range.getClientRects())) {
-        if (rect.width < 1 || rect.height < 1) {
-          continue;
-        }
-
-        const page = this.pageElementFromRect(rect);
-        if (!page) {
-          continue;
-        }
-
-        const pageRect = page.getBoundingClientRect();
-        textRange ??= textRangeFromSelection(page, range) ?? undefined;
-        rects.push({
-          pageNumber: this.pageNumber(page),
-          left: (rect.left - pageRect.left) / pageRect.width,
-          top: (rect.top - pageRect.top) / pageRect.height,
-          width: rect.width / pageRect.width,
-          height: rect.height / pageRect.height,
-        });
-      }
-    }
-
-    if (rects.length === 0) {
-      return null;
-    }
-
-    return {
-      pageNumber: rects[0].pageNumber,
-      selectedText,
-      rects,
-      textRange,
-    };
-  }
-
   private async handleClick(event: MouseEvent): Promise<void> {
     const target = event.target;
     if (!(target instanceof HTMLElement)) {
@@ -536,24 +533,6 @@ export class PdfAnnotationLayer {
     this.popover = null;
   }
 
-  private resolveSelection(): PdfSelectionSnapshot | null {
-    this.captureSelection();
-    return this.lastSelection;
-  }
-
-  private clearSelection(): void {
-    window.getSelection()?.removeAllRanges();
-    this.lastSelection = null;
-  }
-
-  private pageElementFromRect(rect: DOMRect): HTMLElement | null {
-    return this.viewerAdapter.pageElementFromRect(rect);
-  }
-
-  private pageElement(pageNumber: number): HTMLElement | null {
-    return this.viewerAdapter.pageElement(pageNumber);
-  }
-
   private pages(): HTMLElement[] {
     return this.viewerAdapter.pages();
   }
@@ -579,15 +558,6 @@ export function isPdfOverlayMutation(record: MutationRecord): boolean {
   if (own(record.target)) return true;
   const changed = [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)];
   return changed.length > 0 && changed.every(own);
-}
-
-function selectionContainer(selection: Selection): Element | null {
-  if (selection.rangeCount === 0) {
-    return null;
-  }
-
-  const node = selection.getRangeAt(0).commonAncestorContainer;
-  return node instanceof Element ? node : node.parentElement;
 }
 
 function pdfHighlightBackground(color: AnnotationColor): string {

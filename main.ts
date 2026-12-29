@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian Plugin API、CM6 扩展、sidecar AnnotationStore、锚点算法、视图与设置模块
  * [OUTPUT]: 对外提供 OverlayAnnotationsPlugin 主类，装配健康检查、Markdown 手动定位及按修订重定位，注册批注与阅读资料库独立 ribbon 图标、命令、浮动工具栏、高亮、窄屏弹层、侧栏、EPUB 阅读排版设置、设备 profile、封面缓存、阅读笔记绑定/同步/迁移和按路径排队的改名事件
- * [POS]: 插件装配根，协调模块但不修改用户 Markdown 原文；撤销通知使用 DocumentFragment，卸载保留视图布局
+ * [POS]: 插件装配根，协调模块，PDF 评论在开窗前锁定来源，不修改用户 Markdown 原文；撤销通知使用 DocumentFragment，卸载保留视图布局
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -190,8 +190,8 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     this.repair = new AnchorRepairView(this.app, this.store, (file) => this.refreshAnnotations(file));
     this.toolbar = new SelectionToolbar({
       repair: this.repair,
-      onHighlight: (color) => this.createHighlight(color),
-      onComment: () => this.createComment(),
+      onHighlight: (color, pdf) => this.createHighlight(color, pdf),
+      onComment: (pdf) => this.createComment(pdf),
       onCopy: () => this.copySelection(),
       onOpenSidebar: () => this.activateSidebar(),
     });
@@ -203,13 +203,13 @@ export default class OverlayAnnotationsPlugin extends Plugin {
       getSettings: () => this.settings,
       getDocument: (file) => this.store.getDocument(file),
       getCachedDocument: (filePath) => this.store.getCachedDocument(filePath),
-      addHighlight: async (file, highlight) => {
-        await this.store.addPdfHighlight(file, highlight);
+      addHighlight: async (file, highlight, valid) => {
+        await this.store.addPdfHighlight(file, highlight, valid);
         await this.refreshAnnotations();
         this.offerAnnotationUndo(file, highlight.id, "高亮");
       },
-      addComment: async (file, comment) => {
-        await this.store.addPdfComment(file, comment);
+      addComment: async (file, comment, valid) => {
+        await this.store.addPdfComment(file, comment, valid);
         await this.refreshAnnotations();
         this.offerAnnotationUndo(file, comment.id, "批注");
       },
@@ -593,12 +593,6 @@ export default class OverlayAnnotationsPlugin extends Plugin {
         void this.bookCoverCache.removeUnder(oldPath);
       }
     }));
-    this.registerDomEvent(document, "selectionchange", () => this.toolbar.showForSelection());
-    this.registerDomEvent(document, "mousedown", (event) => {
-      if (!(event.target instanceof HTMLElement) || !event.target.closest(".yh-selection-toolbar")) {
-        window.setTimeout(() => this.toolbar.showForSelection(), 0);
-      }
-    });
     this.registerDomEvent(document, "click", (event) => {
       void this.handleAnnotationClick(event);
     });
@@ -658,10 +652,17 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
 
-  private async createHighlight(color: AnnotationColor): Promise<void> {
-    if (this.pdfLayer.isPdfActive()) {
-      await this.pdfLayer.createHighlight(color);
+  private targetsPdf(fromPdfToolbar: boolean): boolean {
+    const workspace = this.app.workspace;
+    return fromPdfToolbar || workspace.activeLeaf?.view.getViewType() === "pdf" ||
+      workspace.getActiveFile()?.extension.toLowerCase() === "pdf" ||
+      !!activeDocument.getSelection()?.anchorNode?.parentElement?.closest(".pdf-embed, .pdf-container, .pdf-viewer");
+  }
+
+  private async createHighlight(color: AnnotationColor, fromPdfToolbar = false): Promise<void> {
+    if (this.targetsPdf(fromPdfToolbar)) {
       this.toolbar.hide();
+      await this.pdfLayer.createHighlight(color);
       return;
     }
 
@@ -690,20 +691,19 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     this.toolbar.hide();
   }
 
-  private async createComment(): Promise<void> {
-    if (this.pdfLayer.isPdfActive()) {
-      const note = await new CommentModal(this.app, this.settings.annotationTags, "", "").openAndRead();
-      if (note !== null) {
-        await this.pdfLayer.createComment(
-          this.settings.defaultHighlightColor,
-          note.content,
-          this.settings.defaultAuthor,
-          note.legacyTitle,
-          note.tagId,
-          note.tagLabelSnapshot,
-        );
-      }
+  private async createComment(fromPdfToolbar = false): Promise<void> {
+    if (this.targetsPdf(fromPdfToolbar)) {
       this.toolbar.hide();
+      const intent = this.pdfLayer.beginSelection();
+      if (!intent) return;
+      try {
+        await new CommentModal(this.app, this.settings.annotationTags, "", "", undefined,
+          note => this.pdfLayer.createComment(intent, this.settings.defaultHighlightColor,
+            note.content, this.settings.defaultAuthor, note.legacyTitle, note.tagId, note.tagLabelSnapshot),
+        ).openAndRead();
+      } finally {
+        this.pdfLayer.cancelSelection(intent);
+      }
       return;
     }
 
@@ -1383,6 +1383,7 @@ class CommentModal extends Modal {
     private readonly initialTitle: string,
     private readonly initialContent: string,
     private readonly initialTagId?: string,
+    private readonly submitPdf?: (value: CommentModalValue) => Promise<boolean>,
   ) {
     super(app);
   }
@@ -1421,15 +1422,34 @@ class CommentModal extends Modal {
     const cancel = actions.createEl("button", { text: "取消", cls: "yh-modal-cancel", attr: { type: "button" } });
     const save = actions.createEl("button", { text: "保存", cls: "yh-modal-save", attr: { type: "button" } });
     const cancelValue = (): void => {
+      if (cancel.disabled) return;
       this.value = null;
       this.close();
     };
     const saveValue = (): void => {
+      if (save.disabled) return;
       const tag = this.tags.find((item) => item.id === tagSelect.value);
       if (!tag) {
         return;
       }
-      this.value = { tagId: tag.id, tagLabelSnapshot: tag.name, legacyTitle: legacyTitleForTag(tag.id), content: input.value.trim() };
+      const value = { tagId: tag.id, tagLabelSnapshot: tag.name, legacyTitle: legacyTitleForTag(tag.id), content: input.value.trim() };
+      if (this.submitPdf) {
+        save.disabled = cancel.disabled = input.readOnly = tagSelect.disabled = true;
+        void this.submitPdf(value).then(saved => {
+          if (!this.contentEl.isConnected) return;
+          if (saved) {
+            this.value = value;
+            this.close();
+            return;
+          }
+          cancel.disabled = input.readOnly = false;
+          cancel.setText("关闭");
+          this.contentEl.createEl("p", { text: "未确认保存。请先复制草稿，核对原 PDF 后重新选择文字。", attr: { role: "alert" } });
+          input.focus();
+        });
+        return;
+      }
+      this.value = value;
       this.close();
     };
     cancel.addEventListener("click", cancelValue);

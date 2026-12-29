@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
  * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、修订校验、冲突重试、改名保护、索引、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
- * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据
+ * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据，PDF 新增写入前复查选区来源
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -288,10 +288,11 @@ export class AnnotationStore {
   async mutateDocument(
     file: TFile,
     updater: (document: FileAnnotationDocument) => FileAnnotationDocument,
+    sourceValid?: () => boolean,
   ): Promise<FileAnnotationDocument> {
     const path = file.path;
     return this.enqueueDocument(path, async () => {
-      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+      const valid = () => file.path === path && this.app.vault.getAbstractFileByPath(path) === file && (sourceValid?.() ?? true);
       if (!valid()) throw new Error("来源已改名，请重试");
       const base = this.documents.get(this.toCacheKey(path)) ?? await this.readDocumentFromDisk(file);
       let intended: FileAnnotationDocument;
@@ -425,20 +426,20 @@ export class AnnotationStore {
     }));
   }
 
-  async addPdfHighlight(file: TFile, highlight: PdfHighlightAnnotation): Promise<FileAnnotationDocument> {
+  async addPdfHighlight(file: TFile, highlight: PdfHighlightAnnotation, valid?: () => boolean): Promise<FileAnnotationDocument> {
     return this.mutateDocument(file, (document) => ({
       ...document,
       pdfHighlights: [...document.pdfHighlights, highlight].sort((a, b) => a.anchor.pageNumber - b.anchor.pageNumber),
       lastModified: new Date().toISOString(),
-    }));
+    }), valid);
   }
 
-  async addPdfComment(file: TFile, comment: PdfCommentAnnotation): Promise<FileAnnotationDocument> {
+  async addPdfComment(file: TFile, comment: PdfCommentAnnotation, valid?: () => boolean): Promise<FileAnnotationDocument> {
     return this.mutateDocument(file, (document) => ({
       ...document,
       pdfComments: [...document.pdfComments, comment].sort((a, b) => a.anchor.pageNumber - b.anchor.pageNumber),
       lastModified: new Date().toISOString(),
-    }));
+    }), valid);
   }
 
   async updatePdfComment(file: TFile, comment: PdfCommentAnnotation, before?: PdfCommentAnnotation): Promise<FileAnnotationDocument> {

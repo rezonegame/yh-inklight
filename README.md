@@ -4,7 +4,7 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.15**: Delayed Markdown saves no longer remove new annotations or restore undone highlights.
+**0.24.16**: PDF highlights and notes now use only the selection in the originating PDF tab. If the source changes, you can copy the draft before reselecting.
 
 Use the highlighter and books icons in the left ribbon to open annotations and the reading library.
 
@@ -61,6 +61,11 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.24.16
+
+- Switching tabs, closing the viewer or clearing a PDF selection no longer reuses an earlier excerpt. Select the text again in the active PDF.
+- Notes bind to the selection before the dialog opens. If the source changes before saving, the draft remains available to copy. No sidecar migration or change to the minimum Obsidian version.
 
 ### 0.24.15
 

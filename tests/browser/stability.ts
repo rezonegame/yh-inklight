@@ -9,6 +9,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createHighlightExtension } from "../../src/editor/highlightExtension";
 import { refreshReadingViewHighlights, installReadingViewHighlights } from "../../src/editor/readingViewHighlight";
+import { pdfSelections } from "./pdfSelection";
 import { PdfAnnotationLayer } from "../../src/pdf/pdfAnnotationLayer";
 import { AnnotationSidebarView } from "../../src/views/sidebarView";
 import { DEFAULT_SETTINGS } from "../../src/storage/types";
@@ -144,8 +145,8 @@ async function pdfTests() {
   let reads = 0;
   let deferred: ((doc: any) => void) | null = null;
   let wait = false;
-  const layer = new PdfAnnotationLayer({ app: { workspace: { on() { return () => undefined; } } } as any, component,
-    viewerAdapter: { getContext: () => context, pages: () => pages, pageNumber: (page: HTMLElement) => Number(page.dataset.pageNumber), getActiveFile: () => context?.file, getViewState: () => ({ page: 1, totalPages: 12 }) } as any,
+  const layer = new PdfAnnotationLayer({ app: { workspace: { on() { return () => undefined; } }, vault: { on() { return () => undefined; } } } as any, component,
+    viewerAdapter: { getLeafDocument: () => document, getContext: () => context, pages: () => pages, pageNumber: (page: HTMLElement) => Number(page.dataset.pageNumber), getActiveFile: () => context?.file, getViewState: () => ({ page: 1, totalPages: 12 }) } as any,
     getDocument: async () => { reads++; if (wait) return new Promise(resolve => { deferred = resolve; }); return data; },
     getCachedDocument: () => data, getProgress: async () => null, getSettings: () => ({ pdfProgressTracking: false }) as any,
   } as any);
@@ -402,7 +403,7 @@ async function libraryTests(capture?: (name: string) => Promise<void>) {
   async run(capture?: (name: string) => Promise<void>) {
     (Platform as any).isMobile = true;
     const results: any[] = [];
-    for (const [name, run] of [["reading", readingTests], ["editor", editorTests], ["pdf", pdfTests], ["sidebar", sidebarTests], ["reader", readerTests], ["library", libraryTests], ["engine", engineTests]] as const) {
+    for (const [name, run] of [["reading", readingTests], ["editor", editorTests], ["pdf", pdfTests], ["pdfSelections", pdfSelections], ["sidebar", sidebarTests], ["reader", readerTests], ["library", libraryTests], ["engine", engineTests]] as const) {
       try { await run(capture); results.push({ name, passed: true }); }
       catch (error) { results.push({ name, passed: false, error: String(error), stack: (error as Error).stack }); }
     }

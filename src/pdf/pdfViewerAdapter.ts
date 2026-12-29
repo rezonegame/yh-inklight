@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Obsidian workspace active leaf, built-in PDF viewer DOM/pdf.js internals
- * [OUTPUT]: PdfViewerAdapter for current PDF context, page state, navigation and page lifecycle callbacks
+ * [OUTPUT]: PdfViewerAdapter for PDF navigation, page lifecycle and strict leaf-local selection ownership
  * [POS]: pdf module adapter that isolates fragile Obsidian/PDF.js private APIs from feature code
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -38,6 +38,13 @@ type PdfViewerChild = {
   pdfViewer?: ObsidianPdfViewer;
   getPage?: (pageNumber: number) => { div?: HTMLElement } | undefined;
 };
+
+// Obsidian exposes the child before getPage() can safely access its PDF viewer.
+export function loadedPdfPage(child: PdfViewerChild, number: number): HTMLElement | undefined {
+  const viewer = child.pdfViewer?.pdfViewer;
+  if (!viewer) return undefined;
+  return viewer._pages?.[number - 1]?.div ?? child.getPage?.(number)?.div;
+}
 
 type PdfViewLike = {
   containerEl?: HTMLElement;
@@ -101,6 +108,28 @@ export class PdfViewerAdapter {
       pdfViewer: pdfViewer ?? null,
       eventBus,
     };
+  }
+
+  getLeafDocument(): Document | null {
+    return this.app.workspace.activeLeaf?.view.containerEl.ownerDocument ?? null;
+  }
+
+  // Navigation may fall back to the global viewer; a write must never do so.
+  getSelectionContext() {
+    const leaf = this.app.workspace.activeLeaf;
+    const view = leaf?.view as PdfViewLike | undefined;
+    const file = this.app.workspace.getActiveFile();
+    const child = view?.viewer?.child;
+    const root = view?.containerEl;
+    if (!leaf || leaf.view.getViewType() !== "pdf" || !(file instanceof TFile) ||
+      file.extension.toLowerCase() !== "pdf" || view?.file !== file || child?.file !== file ||
+      !root?.isConnected || this.app.vault.getAbstractFileByPath(file.path) !== file) return null;
+
+    const viewer = child.pdfViewer?.dom?.viewerEl ?? root.querySelector<HTMLElement>(".pdfViewer");
+    const doc = root.ownerDocument;
+    if (!viewer || !root.contains(viewer) || !doc.defaultView || doc.defaultView.closed ||
+      viewer.closest(".pdf-embed, .internal-embed") || viewer.closest(".workspace-leaf-content") !== root) return null;
+    return { file, leaf, child, viewer, doc, pdf: child.pdfViewer?.pdfDocument };
   }
 
   isPdfActive(): boolean {
@@ -167,7 +196,7 @@ export class PdfViewerAdapter {
       return null;
     }
 
-    const childPage = context.child?.getPage?.(pageNumber)?.div;
+    const childPage = context.child && loadedPdfPage(context.child, pageNumber);
     if (childPage instanceof HTMLElement) {
       return childPage;
     }
@@ -183,15 +212,6 @@ export class PdfViewerAdapter {
     }
 
     return Math.max(1, this.pages(context).indexOf(page) + 1);
-  }
-
-  pageElementFromRect(rect: DOMRect, context = this.getContext()): HTMLElement | null {
-    if (!context) {
-      return null;
-    }
-
-    const element = context.viewRoot.doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-    return element?.closest<HTMLElement>(PDF_PAGE_SELECTOR) ?? null;
   }
 
   async goToPage(pageNumber: number, options: { flash?: boolean; block?: ScrollLogicalPosition } = {}): Promise<boolean> {

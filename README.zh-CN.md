@@ -2,7 +2,7 @@
 
 yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, and EPUB. Highlights, notes, and tags are stored separately from source files. Requires Obsidian 1.7.2 or later.
 
-**0.24.15**：修复 Markdown 保存较晚完成时误删新批注、恢复已撤销高亮的问题。
+**0.24.16**：PDF 高亮和批注只使用发起操作时的正文选区。切换来源后会阻止误标，并保留可复制的批注草稿。
 
 点击左侧荧光笔图标打开墨光批注，点击书本图标打开阅读资料库。
 
@@ -129,6 +129,11 @@ yh-InkLight is a non-invasive reading and annotation plugin for Markdown, PDF, a
 ---
 
 ## 📋 版本历史
+
+### v0.24.16
+
+- PDF 切换标签页、关闭阅读器或清空选区后，不再沿用旧摘录。请在当前 PDF 中重新选择文字。
+- 打开便签前锁定原选区，保存前复查来源。来源变化时可先复制草稿再重新选择。无需迁移批注，最低支持版本仍为 Obsidian 1.7.2。
 
 ### v0.24.15
 
