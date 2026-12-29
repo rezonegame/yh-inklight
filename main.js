@@ -10875,10 +10875,11 @@ var AnnotationStoreWriteError = class extends Error {
     this.name = "AnnotationStoreWriteError";
   }
 };
-var _AnnotationStore = class _AnnotationStore {
-  constructor(app, getAnnotationTags = () => []) {
+var AnnotationStore = class {
+  constructor(app, getAnnotationTags = () => [], local = null, vaultKey = "") {
     this.app = app;
     this.getAnnotationTags = getAnnotationTags;
+    this.local = local;
     this.unverified = /* @__PURE__ */ new Map();
     this.documents = /* @__PURE__ */ new Map();
     this.documentWrites = /* @__PURE__ */ new Map();
@@ -10887,8 +10888,9 @@ var _AnnotationStore = class _AnnotationStore {
     this.changeVersion = 0;
     this.revisions = /* @__PURE__ */ new WeakMap();
     this.annotationChangeListener = null;
+    this.recoveryKey = "yh-inklight:pending-deletions:" + vaultKey;
     try {
-      const saved = app.loadLocalStorage?.(_AnnotationStore.recoveryKey);
+      const saved = JSON.parse(local?.getItem(this.recoveryKey) ?? "null");
       if (Array.isArray(saved)) {
         for (const item of saved) {
           if (!Array.isArray(item) || typeof item[0] !== "string") continue;
@@ -11191,7 +11193,9 @@ var _AnnotationStore = class _AnnotationStore {
   // Persist only fingerprints, not excerpts. Never replay an uncertain delete.
   persistPendingDeletes() {
     try {
-      this.app.saveLocalStorage?.(_AnnotationStore.recoveryKey, this.unverified.size ? Array.from(this.unverified) : null);
+      if (!this.local) throw new Error("\u672C\u673A\u5B58\u50A8\u4E0D\u53EF\u7528");
+      if (this.unverified.size) this.local.setItem(this.recoveryKey, JSON.stringify(Array.from(this.unverified)));
+      else this.local.removeItem(this.recoveryKey);
     } catch {
       new import_obsidian12.Notice("\u672C\u673A\u65E0\u6CD5\u8BB0\u5F55\u6838\u5BF9\u72B6\u6001\uFF0C\u8BF7\u4FDD\u7559\u6279\u6CE8\u548C\u5907\u4EFD\uFF0C\u5728\u9000\u51FA\u524D\u5B8C\u6210\u6838\u5BF9\u3002");
     }
@@ -11855,8 +11859,6 @@ ${body}`;
     return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 };
-_AnnotationStore.recoveryKey = "yh-inklight:pending-deletions";
-var AnnotationStore = _AnnotationStore;
 function readingAnnotationsChanged(before, after) {
   const fields2 = ["pdfHighlights", "pdfComments", "epubHighlights", "epubComments"];
   return fields2.some((field) => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
@@ -17280,7 +17282,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     const vaultKey = this.getLocalVaultKey();
     this.bookCoverCache = new BookCoverCache(vaultKey, this.getIndexedDb());
     console.info(`yh-inklight loaded v${this.manifest.version}`);
-    this.store = new AnnotationStore(this.app, () => this.settings.annotationTags);
+    this.store = new AnnotationStore(this.app, () => this.settings.annotationTags, this.getLocalStorage(), vaultKey);
     await this.store.initialize();
     this.readingNotes = new ReadingNoteBindingService(this.app, this.store);
     this.readingNoteSync = new ReadingNoteSync(

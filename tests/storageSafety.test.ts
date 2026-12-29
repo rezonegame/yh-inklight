@@ -269,8 +269,12 @@ test("unknown replacement is never replayed, even after restart; only exact veri
   for (const landed of [true, false]) {
     const { vault, store, file, sidecar, adapter, intent } = await paired();
     const local = new Map();
-    const app = { vault, loadLocalStorage: key => local.get(key), saveLocalStorage: (key, value) => local.set(key, value) };
-    const writer = new AnnotationStore(app as never);
+    const storage = {
+      getItem: (key: string) => local.get(key) ?? null,
+      setItem: (key: string, value: string) => local.set(key, value),
+      removeItem: (key: string) => local.delete(key),
+    };
+    const writer = new AnnotationStore({ vault } as never, undefined, storage, "vault1");
     const before = adapter.files.get(sidecar);
     const process = adapter.process.bind(adapter);
     adapter.process = async (path, change) => {
@@ -285,7 +289,7 @@ test("unknown replacement is never replayed, even after restart; only exact veri
     adapter.files.set(sidecar, JSON.stringify({ ...JSON.parse(actual!), extra: true }));
     const frozen = new Map(adapter.files);
     adapter.process = process;
-    const reader = new AnnotationStore(app as never);
+    const reader = new AnnotationStore({ vault } as never, undefined, storage, "vault1");
     await reader.initialize();
     await assert.rejects(reader.addHighlight(file, { ...mark, id: "retry" }));
     assert.deepEqual(adapter.files, frozen);
@@ -294,7 +298,7 @@ test("unknown replacement is never replayed, even after restart; only exact veri
     assert.equal(result.highlights.length, Number(!landed));
     assert.equal(result.comments.length, Number(!landed));
     assert.equal(adapter.files.get(sidecar + ".bak"), before);
-    assert.equal([...local.values()][0], null);
+    assert.equal(local.size, 0);
     assert.equal(store.version, 3);
   }
 });

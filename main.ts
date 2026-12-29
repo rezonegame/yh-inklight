@@ -121,7 +121,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
     const vaultKey = this.getLocalVaultKey();
     this.bookCoverCache = new BookCoverCache(vaultKey, this.getIndexedDb());
     console.info(`yh-inklight loaded v${this.manifest.version}`);
-    this.store = new AnnotationStore(this.app, () => this.settings.annotationTags);
+    this.store = new AnnotationStore(this.app, () => this.settings.annotationTags, this.getLocalStorage(), vaultKey);
     await this.store.initialize();
     this.readingNotes = new ReadingNoteBindingService(this.app, this.store);
     this.readingNoteSync = new ReadingNoteSync(

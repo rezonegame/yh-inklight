@@ -88,7 +88,7 @@ export class AnnotationStoreWriteError extends Error {
 interface PendingDelete { source: string; before: string; after: string }
 
 export class AnnotationStore {
-  private static readonly recoveryKey = "yh-inklight:pending-deletions";
+  private readonly recoveryKey: string;
   private readonly unverified = new Map<string, PendingDelete>();
   private readonly documents = new Map<string, FileAnnotationDocument>();
   private readonly documentWrites = new Map<string, Promise<unknown>>();
@@ -101,9 +101,12 @@ export class AnnotationStore {
   constructor(
     private readonly app: App,
     private readonly getAnnotationTags: () => AnnotationTagDefinition[] = () => [],
+    private readonly local: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null = null,
+    vaultKey = "",
   ) {
+    this.recoveryKey = "yh-inklight:pending-deletions:" + vaultKey;
     try {
-      const saved: unknown = app.loadLocalStorage?.(AnnotationStore.recoveryKey);
+      const saved: unknown = JSON.parse(local?.getItem(this.recoveryKey) ?? "null");
       if (Array.isArray(saved)) {
         for (const item of saved) {
           if (!Array.isArray(item) || typeof item[0] !== "string") continue;
@@ -423,7 +426,9 @@ export class AnnotationStore {
   // Persist only fingerprints, not excerpts. Never replay an uncertain delete.
   private persistPendingDeletes(): void {
     try {
-      this.app.saveLocalStorage?.(AnnotationStore.recoveryKey, this.unverified.size ? Array.from(this.unverified) : null);
+      if (!this.local) throw new Error("本机存储不可用");
+      if (this.unverified.size) this.local.setItem(this.recoveryKey, JSON.stringify(Array.from(this.unverified)));
+      else this.local.removeItem(this.recoveryKey);
     } catch {
       new Notice("本机无法记录核对状态，请保留批注和备份，在退出前完成核对。");
     }
