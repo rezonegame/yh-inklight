@@ -280,12 +280,19 @@ export class AnnotationStore {
     });
   }
 
+  private relocationSession = 0;
+
+  cancelRelocations(): void {
+    this.relocationSession++;
+  }
+
   async relocateMarkdown(file: TFile): Promise<boolean> {
+    const session = this.relocationSession;
     const path = file.path;
     const revision = file.stat?.mtime;
     const generation = (this.revisions.get(file) ?? 0) + 1;
     this.revisions.set(file, generation);
-    const valid = () => this.revisions.get(file) === generation && file.stat?.mtime === revision &&
+    const valid = () => this.relocationSession === session && this.revisions.get(file) === generation && file.stat?.mtime === revision &&
       file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
     const snapshot = await this.getDocument(file);
     if (!valid()) return false;

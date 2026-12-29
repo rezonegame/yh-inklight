@@ -1,17 +1,20 @@
 /**
- * [INPUT]: 依赖 Markdown 原文、选区 offset 与 fuzzyMatch 的容错结果
+ * [INPUT]: Markdown 原文、选区 offset 与整份文档共享的定位预算
  * [OUTPUT]: 对外提供 createTextAnchor、resolveTextAnchor、relocateDocumentAnchors
  * [POS]: anchor 模块的文本锚点算法核心，承担非侵入式注释的定位恢复
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 import { FileAnnotationDocument, LocatedAnchor, TextAnchor } from "../storage/types";
-import { findBestFuzzyMatch } from "./fuzzyMatch";
+import { findBestFuzzyMatch, FuzzyMatchBudget, matchBudget, withinBudget } from "./fuzzyMatch";
 
 const CONTEXT_LENGTH = 20;
 
 export function createTextAnchor(source: string, startOffset: number, endOffset: number): TextAnchor {
-  const normalizedSource = normalizeLineEndings(source);
+  return makeAnchor(normalizeLineEndings(source), startOffset, endOffset);
+}
+
+function makeAnchor(normalizedSource: string, startOffset: number, endOffset: number): TextAnchor {
   const start = Math.max(0, Math.min(startOffset, normalizedSource.length));
   const end = Math.max(start, Math.min(endOffset, normalizedSource.length));
 
@@ -25,107 +28,83 @@ export function createTextAnchor(source: string, startOffset: number, endOffset:
   };
 }
 
-export function resolveTextAnchor(source: string, anchor: TextAnchor): LocatedAnchor {
-  const normalizedSource = normalizeLineEndings(source);
-  const normalizedAnchor = normalizeAnchor(anchor);
-  const direct = normalizedSource.slice(normalizedAnchor.startOffset, normalizedAnchor.endOffset);
-  if (direct === normalizedAnchor.selectedText) {
-    return {
-      anchor: normalizedAnchor,
-      orphaned: false,
-      confidence: 1,
-    };
-  }
+export function resolveTextAnchor(source: string, anchor: TextAnchor, budget = matchBudget()): LocatedAnchor {
+  return locate(normalizeLineEndings(source), anchor, budget);
+}
 
-  const contextual = findContextualMatch(normalizedSource, normalizedAnchor);
-  if (contextual) {
-    return contextual;
+function locate(source: string, original: TextAnchor, budget: FuzzyMatchBudget): LocatedAnchor {
+  if (!original.pending && original.selectedText.trim() && source.slice(original.startOffset, original.endOffset) === original.selectedText) {
+    return { anchor: original, orphaned: false, confidence: 1 };
   }
-
-  const fuzzy = findBestFuzzyMatch(normalizedSource, normalizedAnchor.selectedText, normalizedAnchor.startOffset);
-  if (fuzzy) {
-    return {
-      anchor: createTextAnchor(normalizedSource, fuzzy.startOffset, fuzzy.endOffset),
-      orphaned: fuzzy.confidence < 0.55,
-      confidence: fuzzy.confidence,
-    };
+  const anchor = normalizeAnchor(original);
+  const { startOffset: start, endOffset: end, selectedText: quote } = anchor;
+  const missing = (pending = false): LocatedAnchor => ({
+    anchor: pending ? { ...original, pending: budget.reason ?? "distance" } : original,
+    orphaned: true, confidence: 0,
+  });
+  if (!source || !quote.trim()) return missing();
+  if (source.slice(start, end) === quote) {
+    delete anchor.pending;
+    return { anchor, orphaned: false, confidence: 1 };
   }
+  const result = bestQuote(source, anchor, budget);
+  if (result === undefined) return missing(true);
+  if (result === null) return missing();
+  let match = result;
+  if (!match) {
+    if (quote.length > 256) return missing();
+    const fuzzy = findBestFuzzyMatch(source, quote, start, budget);
+    if (!fuzzy) return missing(!!budget.reason);
+    if (contextScore(source, anchor, fuzzy.startOffset, fuzzy.endOffset) < 0.5) return missing();
+    match = fuzzy;
+  }
+  const next = { ...original, ...makeAnchor(source, match.startOffset, match.endOffset) };
+  delete next.pending;
+  return { anchor: next, orphaned: false, confidence: match.confidence };
+}
 
-  return {
-    anchor: normalizedAnchor,
-    orphaned: true,
-    confidence: 0,
-  };
+function contextScore(source: string, anchor: TextAnchor, start: number, end: number): number {
+  const pre = anchor.prefix.slice(-CONTEXT_LENGTH), post = anchor.suffix.slice(0, CONTEXT_LENGTH);
+  let left = 0, right = 0;
+  while (left < pre.length && pre[pre.length - 1 - left] === source[start - 1 - left]) left++;
+  while (right < post.length && post[right] === source[end + right]) right++;
+  return (left / (pre.length || 1) + right / (post.length || 1)) / 2;
+}
+
+// false = absent (fuzzy may run); null = ambiguous; undefined = budget interrupted.
+export function bestQuote(source: string, anchor: TextAnchor, budget: FuzzyMatchBudget) {
+  const quote = anchor.selectedText;
+  if (!quote) return null;
+  if (!withinBudget(budget)) return undefined;
+  let best = -1, runner = -1, position = -1;
+  for (let at = source.indexOf(quote); at >= 0; at = source.indexOf(quote, at + 1)) {
+    if (!withinBudget(budget)) return undefined;
+    if (budget.candidates !== undefined) {
+      if (!budget.candidates) { budget.reason = "candidates"; return undefined; }
+      budget.candidates--;
+    }
+    const score = contextScore(source, anchor, at, at + quote.length);
+    if (score > best) {
+      runner = best;
+      best = score;
+      position = at;
+    } else runner = Math.max(runner, score);
+    if (runner === 1) return null;
+  }
+  if (position < 0) return false;
+  if (runner >= 0 && (best < 0.4 || best - runner < 0.15)) return null;
+  return { startOffset: position, endOffset: position + quote.length, confidence: 1 };
 }
 
 export function relocateDocumentAnchors(source: string, document: FileAnnotationDocument): FileAnnotationDocument {
-  return {
-    ...document,
-    highlights: document.highlights.map((highlight) => {
-      const resolved = resolveTextAnchor(source, highlight.anchor);
-      return {
-        ...highlight,
-        anchor: resolved.anchor,
-        orphaned: resolved.orphaned,
-      };
-    }),
-    comments: document.comments.map((comment) => {
-      const resolved = resolveTextAnchor(source, comment.anchor);
-      return {
-        ...comment,
-        anchor: resolved.anchor,
-        orphaned: resolved.orphaned,
-      };
-    }),
+  const text = normalizeLineEndings(source);
+  const budget = matchBudget();
+  const move = <T extends { anchor: TextAnchor; orphaned?: boolean }>(item: T): T => {
+    if (item.orphaned && !item.anchor.pending) return item;
+    const { anchor, orphaned } = locate(text, item.anchor, budget);
+    return { ...item, anchor, orphaned };
   };
-}
-
-function findContextualMatch(source: string, anchor: TextAnchor): LocatedAnchor | null {
-  let cursor = source.indexOf(anchor.selectedText);
-  let best: LocatedAnchor | null = null;
-
-  while (cursor >= 0) {
-    const end = cursor + anchor.selectedText.length;
-    const prefix = source.slice(Math.max(0, cursor - CONTEXT_LENGTH), cursor);
-    const suffix = source.slice(end, Math.min(source.length, end + CONTEXT_LENGTH));
-    const confidence = contextScore(anchor.prefix, prefix) * 0.45 + contextScore(anchor.suffix, suffix) * 0.45 + 0.1;
-
-    if (!best || confidence > best.confidence) {
-      best = {
-        anchor: createTextAnchor(source, cursor, end),
-        orphaned: confidence < 0.5,
-        confidence,
-      };
-    }
-
-    cursor = source.indexOf(anchor.selectedText, cursor + 1);
-  }
-
-  return best && best.confidence >= 0.5 ? best : null;
-}
-
-function contextScore(expected: string, actual: string): number {
-  if (!expected && !actual) {
-    return 1;
-  }
-
-  if (!expected || !actual) {
-    return 0;
-  }
-
-  if (actual.endsWith(expected) || expected.endsWith(actual)) {
-    return 1;
-  }
-
-  let shared = 0;
-  const max = Math.min(expected.length, actual.length);
-  for (let index = 1; index <= max; index += 1) {
-    if (expected.slice(-index) === actual.slice(-index)) {
-      shared = index;
-    }
-  }
-
-  return shared / Math.max(expected.length, actual.length);
+  return { ...document, highlights: document.highlights.map(move), comments: document.comments.map(move) };
 }
 
 function normalizeAnchor(anchor: TextAnchor): TextAnchor {

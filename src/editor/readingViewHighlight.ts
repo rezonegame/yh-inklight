@@ -1,13 +1,14 @@
 /**
  * [INPUT]: 依赖 Reading View 渲染 DOM、TextAnchor 数据与 fuzzyMatch 的容错定位能力
  * [OUTPUT]: 对外提供 installReadingViewHighlights，在非 CodeMirror 阅读模式中注入视觉高亮
- * [POS]: editor 阅读投影层；单次文本索引、共享模糊预算及观察器暂停防止重复重绘
+ * [POS]: editor 阅读投影层；单次文本索引、共享候选与模糊预算及观察器暂停防止重复重绘
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 import { MarkdownPostProcessorContext, MarkdownRenderChild, Platform } from "obsidian";
 
-import { findBestFuzzyMatch, FuzzyMatchBudget } from "../anchor/fuzzyMatch";
+import { bestQuote } from "../anchor/textAnchor";
+import { findBestFuzzyMatch, FuzzyMatchBudget, matchBudget } from "../anchor/fuzzyMatch";
 import { AnnotationColor, CommentAnnotation, HighlightAnnotation, TextAnchor } from "../storage/types";
 import { highlightBackground } from "./highlightColors";
 
@@ -106,7 +107,7 @@ export function refreshReadingViewHighlights(root: HTMLElement, marks: ReadingMa
   for (const item of paused) item.pause();
   try {
     unwrapReadingHighlights(root);
-    const budget: FuzzyMatchBudget = { comparisons: 256, cells: 250_000 };
+    const budget = matchBudget();
     const rendered = renderReadingHighlights(root, marks, budget);
     for (const callout of callouts) {
       const remaining = marks.filter(mark => !rendered.has(mark.id));
@@ -182,131 +183,20 @@ function unwrapReadingHighlights(root: HTMLElement): void {
 }
 
 function locateRenderedRange(renderedText: string, anchor: TextAnchor, normalized: { value?: NormalizedIndex }, budget: FuzzyMatchBudget): RenderedRange | null {
-  if (!renderedText.trim()) return null;
-  const exact = locateBestTextRange(renderedText, anchor);
-  if (exact) {
-    return exact;
-  }
-
+  if (!renderedText) return null;
+  const { startOffset: start, endOffset: end } = anchor;
+  if (renderedText.slice(start, end) === anchor.selectedText) return { start, end };
+  const exact = bestQuote(renderedText, anchor, budget);
+  if (exact !== false) return exact ? { start: exact.startOffset, end: exact.endOffset } : null;
   normalized.value ??= normalizeWithMap(renderedText);
-  const normalizedRange = locateNormalizedRange(renderedText, anchor, normalized.value);
-  if (normalizedRange) {
-    return normalizedRange;
-  }
-
-  const fuzzy = findBestFuzzyMatch(
-    renderedText,
-    anchor.selectedText,
-    0,
-    budget,
-  );
-  if (!fuzzy || fuzzy.confidence < 0.55) {
-    return null;
-  }
-
-  return {
-    start: fuzzy.startOffset,
-    end: fuzzy.endOffset,
-  };
-}
-
-function locateBestTextRange(renderedText: string, anchor: TextAnchor): RenderedRange | null {
-  if (!anchor.selectedText) {
-    return null;
-  }
-
-  let cursor = renderedText.indexOf(anchor.selectedText);
-  let best: { range: RenderedRange; score: number } | null = null;
-
-  while (cursor >= 0) {
-    const range = {
-      start: cursor,
-      end: cursor + anchor.selectedText.length,
-    };
-    const score = rangeScore(renderedText, anchor, range);
-    if (!best || score > best.score) {
-      best = { range, score };
-    }
-    cursor = renderedText.indexOf(anchor.selectedText, cursor + 1);
-  }
-
-  return best?.range ?? null;
-}
-
-function locateNormalizedRange(renderedText: string, anchor: TextAnchor, rendered: NormalizedIndex): RenderedRange | null {
-  const selected = normalizeWithMap(anchor.selectedText);
-  if (!rendered.text || !selected.text) {
-    return null;
-  }
-
-  let normalizedStart = rendered.text.indexOf(selected.text);
-  let best: { range: RenderedRange; score: number } | null = null;
-
-  while (normalizedStart >= 0) {
-    const normalizedEnd = normalizedStart + selected.text.length - 1;
-    const start = rendered.map[normalizedStart];
-    const end = rendered.map[normalizedEnd] + 1;
-    if (start !== undefined && end !== undefined && start < end) {
-      const range = { start, end };
-      const score = rangeScore(renderedText, anchor, range);
-      if (!best || score > best.score) {
-        best = { range, score };
-      }
-    }
-    normalizedStart = rendered.text.indexOf(selected.text, normalizedStart + 1);
-  }
-
-  return best?.range ?? null;
-}
-
-function rangeScore(renderedText: string, anchor: TextAnchor, range: RenderedRange): number {
-  const before = renderedText.slice(Math.max(0, range.start - anchor.prefix.length), range.start);
-  const after = renderedText.slice(range.end, Math.min(renderedText.length, range.end + anchor.suffix.length));
-  const context = prefixScore(anchor.prefix, before) * 0.45 + suffixScore(anchor.suffix, after) * 0.45;
-  const distance = 1 - Math.min(1, Math.abs(range.start - anchor.startOffset) / Math.max(renderedText.length, 1));
-  return context + distance * 0.1;
-}
-
-function prefixScore(expected: string, actual: string): number {
-  if (!expected && !actual) {
-    return 1;
-  }
-  if (!expected || !actual) {
-    return 0;
-  }
-  if (actual.endsWith(expected) || expected.endsWith(actual)) {
-    return 1;
-  }
-
-  let shared = 0;
-  const max = Math.min(expected.length, actual.length);
-  for (let index = 1; index <= max; index += 1) {
-    if (expected.slice(-index) === actual.slice(-index)) {
-      shared = index;
-    }
-  }
-  return shared / Math.max(expected.length, actual.length);
-}
-
-function suffixScore(expected: string, actual: string): number {
-  if (!expected && !actual) {
-    return 1;
-  }
-  if (!expected || !actual) {
-    return 0;
-  }
-  if (actual.startsWith(expected) || expected.startsWith(actual)) {
-    return 1;
-  }
-
-  let shared = 0;
-  const max = Math.min(expected.length, actual.length);
-  for (let index = 1; index <= max; index += 1) {
-    if (expected.slice(0, index) === actual.slice(0, index)) {
-      shared = index;
-    }
-  }
-  return shared / Math.max(expected.length, actual.length);
+  const clean = normalized.value;
+  const found = bestQuote(clean.text, {
+    ...anchor, selectedText: normalizeWithMap(anchor.selectedText).text,
+    prefix: normalizeWithMap(anchor.prefix).text, suffix: normalizeWithMap(anchor.suffix).text,
+  }, budget);
+  if (found !== false) return found ? { start: clean.map[found.startOffset], end: clean.map[found.endOffset - 1] + 1 } : null;
+  const fuzzy = findBestFuzzyMatch(renderedText, anchor.selectedText, anchor.startOffset, budget);
+  return fuzzy ? { start: fuzzy.startOffset, end: fuzzy.endOffset } : null;
 }
 
 function normalizeWithMap(value: string): NormalizedIndex {

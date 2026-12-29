@@ -32,6 +32,8 @@ export type AnnotationSortMode = "newest" | "oldest" | "document";
 export type AnnotationExportFormat = "summary" | "by-color" | "notes-only";
 
 export interface TextAnchor {
+  /** Suppress stale offsets while preserving the quote for retry or manual repair. */
+  pending?: "deadline" | "candidates" | "distance";
   startOffset: number;
   endOffset: number;
   selectedText: string;

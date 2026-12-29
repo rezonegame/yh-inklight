@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖原文字符串、目标文本与粗略 offset
- * [OUTPUT]: 保守剪枝的模糊恢复与可选视觉预算；持久化匹配阈值、窗口及最优结果语义不变
+ * [OUTPUT]: 保守剪枝，支持共享时限、单元上限及严格判歧
  * [POS]: anchor 模块的容错匹配器，被 textAnchor 调用
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -15,6 +15,22 @@ export interface FuzzyMatchBudget {
   comparisons: number;
   cells: number;
   exhausted?: boolean;
+  deadline?: number;
+  candidates?: number;
+  strict?: boolean;
+  reason?: "deadline" | "candidates" | "distance";
+}
+
+export function matchBudget(): FuzzyMatchBudget {
+  return { comparisons: 256, cells: 250_000, candidates: 2048, deadline: performance.now() + 8, strict: true };
+}
+
+export function withinBudget(budget: FuzzyMatchBudget): boolean {
+  if (budget.deadline !== undefined && performance.now() >= budget.deadline) {
+    budget.reason = "deadline";
+    return false;
+  }
+  return true;
 }
 
 export function findBestFuzzyMatch(
@@ -23,12 +39,14 @@ export function findBestFuzzyMatch(
   expectedStart: number,
   budget?: FuzzyMatchBudget,
 ): FuzzyMatchResult | null {
+  if (budget?.strict && (budget.exhausted || !withinBudget(budget) || target.length > 256)) return null;
   const needle = normalize(target);
   if (!needle) {
     return null;
   }
 
-  const exact = source.indexOf(target);
+  // Strict callers have already checked all exact candidates with context.
+  const exact = budget?.strict ? -1 : source.indexOf(target);
   if (exact >= 0) {
     return {
       startOffset: exact,
@@ -37,6 +55,7 @@ export function findBestFuzzyMatch(
     };
   }
 
+  if (budget?.strict) return scanWindow(source, target, 0, source.length, budget);
   const radius = Math.max(300, target.length * 8);
   const windowStart = Math.max(0, expectedStart - radius);
   const windowEnd = Math.min(source.length, expectedStart + radius + target.length);
@@ -59,11 +78,13 @@ function scanWindow(
   const minLength = Math.max(1, Math.floor(targetLength * 0.75));
   const maxLength = Math.max(minLength, Math.ceil(targetLength * 1.35));
   let best: FuzzyMatchResult | null = null;
+  let runnerUp = 0;
   const normalizedTarget = normalize(target);
   const frequencies = characterCounts(normalizedTarget);
 
   for (let start = windowStart; start < windowEnd; start += Math.max(1, Math.floor(targetLength / 8))) {
     for (let length = minLength; length <= maxLength; length += Math.max(1, Math.floor(targetLength / 6))) {
+      if (budget && !withinBudget(budget)) return null;
       const end = Math.min(source.length, start + length);
       if (end <= start) {
         continue;
@@ -73,30 +94,32 @@ function scanWindow(
       const confidence = similarity(normalizedTarget, candidate, frequencies, budget);
       if (budget?.exhausted) return null;
       if (!best || confidence > best.confidence) {
+        if (best && best.endOffset <= start) runnerUp = Math.max(runnerUp, best.confidence);
         best = { startOffset: start, endOffset: end, confidence };
+      } else if (best.endOffset <= start) {
+        runnerUp = Math.max(runnerUp, confidence);
       }
     }
   }
 
+  if (budget?.strict && best && (best.confidence < 0.85 || best.confidence - runnerUp < 0.1)) return null;
   return best && best.confidence >= 0.55 ? best : null;
 }
 
 function similarity(left: string, b: string, frequencies: Map<string, number>, budget?: FuzzyMatchBudget): number {
   const right = normalize(b);
-  if (!left || !right) {
-    return 0;
-  }
-
   if (budget) {
     const cells = left.length * right.length;
     if (budget.exhausted || budget.comparisons < 1 || budget.cells < cells) {
       budget.exhausted = true;
+      if (budget.strict) budget.reason = "distance";
       return 0;
     }
     budget.comparisons--;
     budget.cells -= cells;
   }
 
+  if (!left || !right) return 0;
   // Results below 0.55 are never returned. A conservative 0.50 cutoff keeps
   // every eligible result while cheaply rejecting impossible candidates.
   const maxDistance = Math.floor(Math.max(left.length, right.length) / 2);

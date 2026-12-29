@@ -88,6 +88,9 @@ async function readingTests() {
   const strong = document.createElement("strong"); strong.textContent = "target"; paragraph.append(strong, " text after"); root.appendChild(paragraph);
   refreshReadingViewHighlights(root, [{ id: "cross", color: "green", anchor: anchor(root.textContent!, "target text") }]);
   assert([...root.querySelectorAll("mark")].map(mark => mark.textContent).join("") === "target text", "cross-node mark lost text");
+  root.replaceChildren(document.createTextNode("--duplicate--duplicate--"));
+  refreshReadingViewHighlights(root, [{ id: "duplicate", color: "green", anchor: anchor("duplicate", "duplicate") }]);
+  assert(!root.querySelector("mark"), "ambiguous duplicate must not pick the first quote");
   root.replaceChildren(document.createTextNode("before target after"));
   let current: any[] = [{ id: "live", color: "blue", anchor: anchor(root.textContent!, "target") }];
   const children: Component[] = [];
@@ -124,7 +127,9 @@ async function editorTests() {
   assert(reads === 1, "cursor movement rebuilt the full annotation set");
   assert(parent.querySelector(".yh-highlight")?.textContent === "target", "editor highlight disappeared after cursor movement");
   version++; view.dispatch({}); assert(reads === 2, "store changes did not rebuild editor decoration");
-  view.dispatch({ changes: { from: 10, insert: "!" } }); assert(reads === 3, "document edits did not rebuild editor decoration");
+  view.dispatch({ changes: { from: 0, insert: "before " } });
+  assert(reads === 2, "ordinary typing rebuilt all editor decorations");
+  assert(parent.querySelector(".yh-highlight")?.textContent === "target", "mapped editor highlight lost its quote");
   view.destroy(); parent.remove();
   metrics.editor = { cursorRebuilds: 0, dataAndEditRefresh: true };
 }

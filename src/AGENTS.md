@@ -3,8 +3,8 @@
 
 成员清单
 anchor/textAnchor.ts: 文本锚点生成与恢复，维护 offset、selectedText、prefix、suffix 与 isCode 的定位语义。
-anchor/fuzzyMatch.ts: 模糊匹配恢复器，持久化恢复保持原规则，视觉调用可传共享计算预算。
-editor/highlightExtension.ts: CodeMirror 6 高亮装饰层，仅数据或文本变化时重建，不因选区/视口变化全量排序。
+anchor/fuzzyMatch.ts: 精确候选与近似计算共享预算，严格模式拒绝低置信结果。
+editor/highlightExtension.ts: CM6 按编辑增量映射装饰，来源或批注更新时重建。
 editor/readingViewHighlight.ts: 单轮文本索引、视觉模糊预算、右到左绘制及观察器暂停的阅读投影，延迟回调读取最新批注。
 editor/selectionToolbar.ts: 选中文本后的工具栏，桌面显示在选区附近，移动端固定在底部安全区，提供颜色、便签、复制和总览入口。
 pdf/pdfSelection.ts: 原生 PDF 文字层与页面归属检查、值锚点和一次提交的来源校验。

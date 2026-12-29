@@ -11,6 +11,45 @@ test("bounded visual matching never changes an exact quote or the legacy result"
   assert.deepEqual(findBestFuzzyMatch(source, "a color", 23, { comparisons: 10_000, cells: 10_000_000 }), legacy);
 });
 
+import { createTextAnchor, relocateDocumentAnchors, resolveTextAnchor } from "../src/anchor/textAnchor";
+import type { FileAnnotationDocument } from "../src/storage/types";
+
+test("duplicate exact quotes never fall through to a first fuzzy hit", () => {
+  const anchor = createTextAnchor("before quote after", 7, 12);
+  const budget = { comparisons: 256, cells: 250000, candidates: 2048, strict: true };
+  const deferred = resolveTextAnchor("changed quote", anchor, { ...budget, deadline: -1 });
+  assert.deepEqual(deferred.anchor, { ...anchor, pending: "deadline" });
+  assert.equal(deferred.orphaned, true);
+  for (const source of ["---before quote after---before quote after", "xquoteY zquoteK", ""]) {
+    const result = resolveTextAnchor(source, anchor, budget);
+    assert.ok(result.orphaned);
+    assert.deepEqual(result.anchor, anchor);
+  }
+  const moved = resolveTextAnchor("unrelated quote / before quote after", anchor, budget);
+  assert.equal(moved.anchor.startOffset, 25);
+  assert.equal(moved.orphaned, false);
+  const code = createTextAnchor("```\r\n中文🙂\r\n```", 4, 8);
+  assert.equal(code.isCode, true);
+  assert.equal(resolveTextAnchor("!!!```\r\n中文🙂\r\n```", code, budget).anchor.startOffset, 7);
+  assert.equal(resolveTextAnchor("abcd", createTextAnchor("", 0, 0)).orphaned, true);
+});
+
+test("100k UTF-16: shared search cap preserves deferred quotes and direct hits", () => {
+  const source = "第一段文字用于对照阅读区中的高亮。".repeat(6000).slice(0, 100000);
+  const deleted = createTextAnchor("要找的这一整段内容已经被删除", 0, 14);
+  for (const [count, missing] of [[100, 1], [1000, 10]]) {
+    const highlights = Array.from({length: count}, (_, i) =>
+      ({ id: String(i), anchor: createTextAnchor(source, i * 97, i * 97 + 7) }));
+    const doc = { highlights: [...Array.from({length: missing}, (_, i) => ({id:"x"+i, anchor:deleted})), ...highlights], comments: [] } as unknown as FileAnnotationDocument;
+    const start = performance.now();
+    const moved = relocateDocumentAnchors(source, doc);
+    console.log("relocation ms", count, performance.now()-start);
+    assert.ok(moved.highlights.slice(0,missing).every(x => x.orphaned && x.anchor.pending && x.anchor.selectedText === deleted.selectedText));
+    assert.deepEqual(moved.highlights.slice(missing).map(h=>h.anchor), highlights.map(h=>h.anchor));
+    assert.ok(moved.highlights.slice(missing).every(x => !x.orphaned));
+  }
+});
+
 test("shared visual budgets bound work and reject incomplete approximate searches", () => {
   const budget = { comparisons: 256, cells: 250_000, exhausted: false };
   const source = "abcdefghij ".repeat(20_000);

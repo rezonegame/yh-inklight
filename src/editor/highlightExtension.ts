@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 CodeMirror Decoration API、obsidian editorInfoField、storage/types 的注释文档
- * [OUTPUT]: 对外提供 createHighlightExtension，在编辑器中渲染非侵入式高亮
+ * [OUTPUT]: 编辑时映射已有装饰，仅在来源或批注版本变化时重建
  * [POS]: editor 模块的 CM6 高亮投影层，只画视觉效果不修改 doc
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -23,8 +23,10 @@ export function createHighlightExtension(options: HighlightExtensionOptions) {
     class HighlightPlugin {
       decorations: DecorationSet;
       private version = -1;
+      private path: string | null;
 
       constructor(private readonly view: EditorView) {
+        this.path = this.filePath();
         this.decorations = this.buildDecorations();
         this.version = options.getVersion();
         this.captureSelection();
@@ -32,9 +34,13 @@ export function createHighlightExtension(options: HighlightExtensionOptions) {
 
       update(update: ViewUpdate): void {
         const nextVersion = options.getVersion();
-        if (update.docChanged || this.version !== nextVersion) {
+        const path = this.filePath();
+        if (this.path !== path || this.version !== nextVersion) {
+          this.path = path;
           this.version = nextVersion;
           this.decorations = this.buildDecorations();
+        } else if (update.docChanged) {
+          this.decorations = this.decorations.map(update.changes);
         }
 
         if (update.selectionSet) {

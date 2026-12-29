@@ -267,6 +267,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
   onunload(): void {
+    this.store?.cancelRelocations();
     this.health?.close();
     this.repair?.dispose();
     this.readingNoteSync?.dispose();
@@ -649,6 +650,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
 
     this.registerEvent(
       this.app.workspace.on("file-open", async (file) => {
+        this.store.cancelRelocations();
         if (file instanceof TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
           this.popover.hide();
           await this.store.getDocument(file);

@@ -7764,12 +7764,23 @@ var import_obsidian25 = require("obsidian");
 var import_obsidian = require("obsidian");
 
 // src/anchor/fuzzyMatch.ts
+function matchBudget() {
+  return { comparisons: 256, cells: 25e4, candidates: 2048, deadline: performance.now() + 8, strict: true };
+}
+function withinBudget(budget) {
+  if (budget.deadline !== void 0 && performance.now() >= budget.deadline) {
+    budget.reason = "deadline";
+    return false;
+  }
+  return true;
+}
 function findBestFuzzyMatch(source, target, expectedStart, budget) {
+  if (budget?.strict && (budget.exhausted || !withinBudget(budget) || target.length > 256)) return null;
   const needle = normalize(target);
   if (!needle) {
     return null;
   }
-  const exact = source.indexOf(target);
+  const exact = budget?.strict ? -1 : source.indexOf(target);
   if (exact >= 0) {
     return {
       startOffset: exact,
@@ -7777,6 +7788,7 @@ function findBestFuzzyMatch(source, target, expectedStart, budget) {
       confidence: 1
     };
   }
+  if (budget?.strict) return scanWindow(source, target, 0, source.length, budget);
   const radius = Math.max(300, target.length * 8);
   const windowStart = Math.max(0, expectedStart - radius);
   const windowEnd = Math.min(source.length, expectedStart + radius + target.length);
@@ -7791,10 +7803,12 @@ function scanWindow(source, target, windowStart, windowEnd, budget) {
   const minLength = Math.max(1, Math.floor(targetLength * 0.75));
   const maxLength = Math.max(minLength, Math.ceil(targetLength * 1.35));
   let best = null;
+  let runnerUp = 0;
   const normalizedTarget = normalize(target);
   const frequencies = characterCounts(normalizedTarget);
   for (let start = windowStart; start < windowEnd; start += Math.max(1, Math.floor(targetLength / 8))) {
     for (let length = minLength; length <= maxLength; length += Math.max(1, Math.floor(targetLength / 6))) {
+      if (budget && !withinBudget(budget)) return null;
       const end = Math.min(source.length, start + length);
       if (end <= start) {
         continue;
@@ -7803,26 +7817,29 @@ function scanWindow(source, target, windowStart, windowEnd, budget) {
       const confidence = similarity(normalizedTarget, candidate, frequencies, budget);
       if (budget?.exhausted) return null;
       if (!best || confidence > best.confidence) {
+        if (best && best.endOffset <= start) runnerUp = Math.max(runnerUp, best.confidence);
         best = { startOffset: start, endOffset: end, confidence };
+      } else if (best.endOffset <= start) {
+        runnerUp = Math.max(runnerUp, confidence);
       }
     }
   }
+  if (budget?.strict && best && (best.confidence < 0.85 || best.confidence - runnerUp < 0.1)) return null;
   return best && best.confidence >= 0.55 ? best : null;
 }
 function similarity(left, b3, frequencies, budget) {
   const right = normalize(b3);
-  if (!left || !right) {
-    return 0;
-  }
   if (budget) {
     const cells = left.length * right.length;
     if (budget.exhausted || budget.comparisons < 1 || budget.cells < cells) {
       budget.exhausted = true;
+      if (budget.strict) budget.reason = "distance";
       return 0;
     }
     budget.comparisons--;
     budget.cells -= cells;
   }
+  if (!left || !right) return 0;
   const maxDistance = Math.floor(Math.max(left.length, right.length) / 2);
   const differences = new Map(frequencies);
   for (let i3 = 0; i3 < right.length; i3++) differences.set(right[i3], (differences.get(right[i3]) ?? 0) - 1);
@@ -7867,7 +7884,9 @@ function levenshtein(a3, b3, limit) {
 // src/anchor/textAnchor.ts
 var CONTEXT_LENGTH = 20;
 function createTextAnchor(source, startOffset, endOffset) {
-  const normalizedSource = normalizeLineEndings(source);
+  return makeAnchor(normalizeLineEndings(source), startOffset, endOffset);
+}
+function makeAnchor(normalizedSource, startOffset, endOffset) {
   const start = Math.max(0, Math.min(startOffset, normalizedSource.length));
   const end = Math.max(start, Math.min(endOffset, normalizedSource.length));
   return {
@@ -7879,93 +7898,82 @@ function createTextAnchor(source, startOffset, endOffset) {
     isCode: isCodeSelection(normalizedSource, start, end)
   };
 }
-function resolveTextAnchor(source, anchor) {
-  const normalizedSource = normalizeLineEndings(source);
-  const normalizedAnchor = normalizeAnchor(anchor);
-  const direct = normalizedSource.slice(normalizedAnchor.startOffset, normalizedAnchor.endOffset);
-  if (direct === normalizedAnchor.selectedText) {
-    return {
-      anchor: normalizedAnchor,
-      orphaned: false,
-      confidence: 1
-    };
+function resolveTextAnchor(source, anchor, budget = matchBudget()) {
+  return locate(normalizeLineEndings(source), anchor, budget);
+}
+function locate(source, original, budget) {
+  if (!original.pending && original.selectedText.trim() && source.slice(original.startOffset, original.endOffset) === original.selectedText) {
+    return { anchor: original, orphaned: false, confidence: 1 };
   }
-  const contextual = findContextualMatch(normalizedSource, normalizedAnchor);
-  if (contextual) {
-    return contextual;
-  }
-  const fuzzy = findBestFuzzyMatch(normalizedSource, normalizedAnchor.selectedText, normalizedAnchor.startOffset);
-  if (fuzzy) {
-    return {
-      anchor: createTextAnchor(normalizedSource, fuzzy.startOffset, fuzzy.endOffset),
-      orphaned: fuzzy.confidence < 0.55,
-      confidence: fuzzy.confidence
-    };
-  }
-  return {
-    anchor: normalizedAnchor,
+  const anchor = normalizeAnchor(original);
+  const { startOffset: start, endOffset: end, selectedText: quote } = anchor;
+  const missing = (pending2 = false) => ({
+    anchor: pending2 ? { ...original, pending: budget.reason ?? "distance" } : original,
     orphaned: true,
     confidence: 0
-  };
+  });
+  if (!source || !quote.trim()) return missing();
+  if (source.slice(start, end) === quote) {
+    delete anchor.pending;
+    return { anchor, orphaned: false, confidence: 1 };
+  }
+  const result = bestQuote(source, anchor, budget);
+  if (result === void 0) return missing(true);
+  if (result === null) return missing();
+  let match = result;
+  if (!match) {
+    if (quote.length > 256) return missing();
+    const fuzzy = findBestFuzzyMatch(source, quote, start, budget);
+    if (!fuzzy) return missing(!!budget.reason);
+    if (contextScore(source, anchor, fuzzy.startOffset, fuzzy.endOffset) < 0.5) return missing();
+    match = fuzzy;
+  }
+  const next = { ...original, ...makeAnchor(source, match.startOffset, match.endOffset) };
+  delete next.pending;
+  return { anchor: next, orphaned: false, confidence: match.confidence };
+}
+function contextScore(source, anchor, start, end) {
+  const pre = anchor.prefix.slice(-CONTEXT_LENGTH), post = anchor.suffix.slice(0, CONTEXT_LENGTH);
+  let left = 0, right = 0;
+  while (left < pre.length && pre[pre.length - 1 - left] === source[start - 1 - left]) left++;
+  while (right < post.length && post[right] === source[end + right]) right++;
+  return (left / (pre.length || 1) + right / (post.length || 1)) / 2;
+}
+function bestQuote(source, anchor, budget) {
+  const quote = anchor.selectedText;
+  if (!quote) return null;
+  if (!withinBudget(budget)) return void 0;
+  let best = -1, runner = -1, position = -1;
+  for (let at2 = source.indexOf(quote); at2 >= 0; at2 = source.indexOf(quote, at2 + 1)) {
+    if (!withinBudget(budget)) return void 0;
+    if (budget.candidates !== void 0) {
+      if (!budget.candidates) {
+        budget.reason = "candidates";
+        return void 0;
+      }
+      budget.candidates--;
+    }
+    const score = contextScore(source, anchor, at2, at2 + quote.length);
+    if (score > best) {
+      runner = best;
+      best = score;
+      position = at2;
+    } else runner = Math.max(runner, score);
+    if (runner === 1) return null;
+  }
+  if (position < 0) return false;
+  if (runner >= 0 && (best < 0.4 || best - runner < 0.15)) return null;
+  return { startOffset: position, endOffset: position + quote.length, confidence: 1 };
 }
 function relocateDocumentAnchors(source, document2) {
-  return {
-    ...document2,
-    highlights: document2.highlights.map((highlight) => {
-      const resolved = resolveTextAnchor(source, highlight.anchor);
-      return {
-        ...highlight,
-        anchor: resolved.anchor,
-        orphaned: resolved.orphaned
-      };
-    }),
-    comments: document2.comments.map((comment) => {
-      const resolved = resolveTextAnchor(source, comment.anchor);
-      return {
-        ...comment,
-        anchor: resolved.anchor,
-        orphaned: resolved.orphaned
-      };
-    })
+  const text2 = normalizeLineEndings(source);
+  const budget = matchBudget();
+  const move = (item) => {
+    if (item.orphaned && !item.anchor.pending) return item;
+    const { anchor, orphaned } = locate(text2, item.anchor, budget);
+    return { ...item, anchor, orphaned };
   };
-}
-function findContextualMatch(source, anchor) {
-  let cursor = source.indexOf(anchor.selectedText);
-  let best = null;
-  while (cursor >= 0) {
-    const end = cursor + anchor.selectedText.length;
-    const prefix = source.slice(Math.max(0, cursor - CONTEXT_LENGTH), cursor);
-    const suffix = source.slice(end, Math.min(source.length, end + CONTEXT_LENGTH));
-    const confidence = contextScore(anchor.prefix, prefix) * 0.45 + contextScore(anchor.suffix, suffix) * 0.45 + 0.1;
-    if (!best || confidence > best.confidence) {
-      best = {
-        anchor: createTextAnchor(source, cursor, end),
-        orphaned: confidence < 0.5,
-        confidence
-      };
-    }
-    cursor = source.indexOf(anchor.selectedText, cursor + 1);
-  }
-  return best && best.confidence >= 0.5 ? best : null;
-}
-function contextScore(expected, actual) {
-  if (!expected && !actual) {
-    return 1;
-  }
-  if (!expected || !actual) {
-    return 0;
-  }
-  if (actual.endsWith(expected) || expected.endsWith(actual)) {
-    return 1;
-  }
-  let shared = 0;
-  const max = Math.min(expected.length, actual.length);
-  for (let index = 1; index <= max; index += 1) {
-    if (expected.slice(-index) === actual.slice(-index)) {
-      shared = index;
-    }
-  }
-  return shared / Math.max(expected.length, actual.length);
+  return { ...document2, highlights: document2.highlights.map(move), comments: document2.comments.map(move) };
 }
 function normalizeAnchor(anchor) {
   return {
@@ -8222,15 +8230,20 @@ function createHighlightExtension(options) {
       constructor(view) {
         this.view = view;
         this.version = -1;
+        this.path = this.filePath();
         this.decorations = this.buildDecorations();
         this.version = options.getVersion();
         this.captureSelection();
       }
       update(update) {
         const nextVersion = options.getVersion();
-        if (update.docChanged || this.version !== nextVersion) {
+        const path = this.filePath();
+        if (this.path !== path || this.version !== nextVersion) {
+          this.path = path;
           this.version = nextVersion;
           this.decorations = this.buildDecorations();
+        } else if (update.docChanged) {
+          this.decorations = this.decorations.map(update.changes);
         }
         if (update.selectionSet) {
           this.captureSelection();
@@ -8375,7 +8388,7 @@ function refreshReadingViewHighlights(root, marks) {
   for (const item of paused) item.pause();
   try {
     unwrapReadingHighlights(root);
-    const budget = { comparisons: 256, cells: 25e4 };
+    const budget = matchBudget();
     const rendered = renderReadingHighlights(root, marks, budget);
     for (const callout of callouts) {
       const remaining = marks.filter((mark) => !rendered.has(mark.id));
@@ -8437,115 +8450,22 @@ function unwrapReadingHighlights(root) {
   for (const parent of parents) parent.normalize();
 }
 function locateRenderedRange(renderedText, anchor, normalized, budget) {
-  if (!renderedText.trim()) return null;
-  const exact = locateBestTextRange(renderedText, anchor);
-  if (exact) {
-    return exact;
-  }
+  if (!renderedText) return null;
+  const { startOffset: start, endOffset: end } = anchor;
+  if (renderedText.slice(start, end) === anchor.selectedText) return { start, end };
+  const exact = bestQuote(renderedText, anchor, budget);
+  if (exact !== false) return exact ? { start: exact.startOffset, end: exact.endOffset } : null;
   normalized.value ?? (normalized.value = normalizeWithMap(renderedText));
-  const normalizedRange = locateNormalizedRange(renderedText, anchor, normalized.value);
-  if (normalizedRange) {
-    return normalizedRange;
-  }
-  const fuzzy = findBestFuzzyMatch(
-    renderedText,
-    anchor.selectedText,
-    0,
-    budget
-  );
-  if (!fuzzy || fuzzy.confidence < 0.55) {
-    return null;
-  }
-  return {
-    start: fuzzy.startOffset,
-    end: fuzzy.endOffset
-  };
-}
-function locateBestTextRange(renderedText, anchor) {
-  if (!anchor.selectedText) {
-    return null;
-  }
-  let cursor = renderedText.indexOf(anchor.selectedText);
-  let best = null;
-  while (cursor >= 0) {
-    const range = {
-      start: cursor,
-      end: cursor + anchor.selectedText.length
-    };
-    const score = rangeScore(renderedText, anchor, range);
-    if (!best || score > best.score) {
-      best = { range, score };
-    }
-    cursor = renderedText.indexOf(anchor.selectedText, cursor + 1);
-  }
-  return best?.range ?? null;
-}
-function locateNormalizedRange(renderedText, anchor, rendered) {
-  const selected = normalizeWithMap(anchor.selectedText);
-  if (!rendered.text || !selected.text) {
-    return null;
-  }
-  let normalizedStart = rendered.text.indexOf(selected.text);
-  let best = null;
-  while (normalizedStart >= 0) {
-    const normalizedEnd = normalizedStart + selected.text.length - 1;
-    const start = rendered.map[normalizedStart];
-    const end = rendered.map[normalizedEnd] + 1;
-    if (start !== void 0 && end !== void 0 && start < end) {
-      const range = { start, end };
-      const score = rangeScore(renderedText, anchor, range);
-      if (!best || score > best.score) {
-        best = { range, score };
-      }
-    }
-    normalizedStart = rendered.text.indexOf(selected.text, normalizedStart + 1);
-  }
-  return best?.range ?? null;
-}
-function rangeScore(renderedText, anchor, range) {
-  const before = renderedText.slice(Math.max(0, range.start - anchor.prefix.length), range.start);
-  const after = renderedText.slice(range.end, Math.min(renderedText.length, range.end + anchor.suffix.length));
-  const context = prefixScore(anchor.prefix, before) * 0.45 + suffixScore(anchor.suffix, after) * 0.45;
-  const distance = 1 - Math.min(1, Math.abs(range.start - anchor.startOffset) / Math.max(renderedText.length, 1));
-  return context + distance * 0.1;
-}
-function prefixScore(expected, actual) {
-  if (!expected && !actual) {
-    return 1;
-  }
-  if (!expected || !actual) {
-    return 0;
-  }
-  if (actual.endsWith(expected) || expected.endsWith(actual)) {
-    return 1;
-  }
-  let shared = 0;
-  const max = Math.min(expected.length, actual.length);
-  for (let index = 1; index <= max; index += 1) {
-    if (expected.slice(-index) === actual.slice(-index)) {
-      shared = index;
-    }
-  }
-  return shared / Math.max(expected.length, actual.length);
-}
-function suffixScore(expected, actual) {
-  if (!expected && !actual) {
-    return 1;
-  }
-  if (!expected || !actual) {
-    return 0;
-  }
-  if (actual.startsWith(expected) || expected.startsWith(actual)) {
-    return 1;
-  }
-  let shared = 0;
-  const max = Math.min(expected.length, actual.length);
-  for (let index = 1; index <= max; index += 1) {
-    if (expected.slice(0, index) === actual.slice(0, index)) {
-      shared = index;
-    }
-  }
-  return shared / Math.max(expected.length, actual.length);
+  const clean = normalized.value;
+  const found = bestQuote(clean.text, {
+    ...anchor,
+    selectedText: normalizeWithMap(anchor.selectedText).text,
+    prefix: normalizeWithMap(anchor.prefix).text,
+    suffix: normalizeWithMap(anchor.suffix).text
+  }, budget);
+  if (found !== false) return found ? { start: clean.map[found.startOffset], end: clean.map[found.endOffset - 1] + 1 } : null;
+  const fuzzy = findBestFuzzyMatch(renderedText, anchor.selectedText, anchor.startOffset, budget);
+  return fuzzy ? { start: fuzzy.startOffset, end: fuzzy.endOffset } : null;
 }
 function normalizeWithMap(value) {
   let text2 = "";
@@ -10954,6 +10874,7 @@ var AnnotationStore = class {
     this.changeVersion = 0;
     this.revisions = /* @__PURE__ */ new WeakMap();
     this.annotationChangeListener = null;
+    this.relocationSession = 0;
     this.recoveryKey = "yh-inklight:pending-deletions:" + vaultKey;
     try {
       const saved = JSON.parse(local?.getItem(this.recoveryKey) ?? "null");
@@ -11133,12 +11054,16 @@ var AnnotationStore = class {
       this.documents.set(this.toCacheKey(file.path), this.normalizeDocument(next, file.path));
     });
   }
+  cancelRelocations() {
+    this.relocationSession++;
+  }
   async relocateMarkdown(file) {
+    const session = this.relocationSession;
     const path = file.path;
     const revision = file.stat?.mtime;
     const generation = (this.revisions.get(file) ?? 0) + 1;
     this.revisions.set(file, generation);
-    const valid = () => this.revisions.get(file) === generation && file.stat?.mtime === revision && file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
+    const valid = () => this.relocationSession === session && this.revisions.get(file) === generation && file.stat?.mtime === revision && file.path === path && this.app.vault.getAbstractFileByPath(path) === file;
     const snapshot = await this.getDocument(file);
     if (!valid()) return false;
     const source = await this.app.vault.cachedRead(file);
@@ -17543,6 +17468,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     this.registerMarkdownPostProcessor((element, context) => this.renderReadingHighlights(element, context));
   }
   onunload() {
+    this.store?.cancelRelocations();
     this.health?.close();
     this.repair?.dispose();
     this.readingNoteSync?.dispose();
@@ -17888,6 +17814,7 @@ ${lines.slice(0, 8).join("\n")}`);
     );
     this.registerEvent(
       this.app.workspace.on("file-open", async (file) => {
+        this.store.cancelRelocations();
         if (file instanceof import_obsidian25.TFile && ["md", "pdf"].includes(file.extension.toLowerCase())) {
           this.popover.hide();
           await this.store.getDocument(file);

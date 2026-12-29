@@ -98,6 +98,17 @@ test("library lookup skips hashing books without sidecars", async () => {
   assert.equal(vault.adapter.files.has(store.toSidecarPath(vault.source.path)), false);
 });
 
+test("closing a Markdown session invalidates 20 delayed saves", async () => {
+  const { store, vault, file, adapter, sidecar } = await seeded("a.md");
+  await store.addHighlight(file, mark);
+  const original = adapter.files.get(sidecar);
+  const jobs = [];
+  for (let i = 0; i < 20; i++) jobs.push(await pausedSave(store, vault, "edit " + i + " book"));
+  store.cancelRelocations();
+  for (const resume of jobs) assert.equal(await resume(), false);
+  assert.equal(adapter.files.get(sidecar), original);
+});
+
 test("concurrent index change at compare retries with the new unrelated row", async () => {
   const { store, file, adapter } = await seeded("First.epub");
   const process = adapter.process.bind(adapter);
