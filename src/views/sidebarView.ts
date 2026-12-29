@@ -177,12 +177,12 @@ export class AnnotationSidebarView extends ItemView {
     return file instanceof TFile ? file : null;
   }
 
-  private async loadCards(file: TFile | null): Promise<{ documents: FileAnnotationDocument[]; cards: SidebarCard[] }> {
+  private async loadCards(file: TFile | null, token?: number): Promise<{ documents: FileAnnotationDocument[]; cards: SidebarCard[] }> {
     const key = `${this.plugin.store.version}:${this.annotationScope}:${file?.path ?? ""}`;
     if (this.cardCache?.key === key) return this.cardCache;
-    const documents = this.annotationScope === "all" ? await this.plugin.store.getIndexedDocuments() : file ? [await this.plugin.store.getDocument(file)] : [];
+    const documents = this.annotationScope === "all" ? await this.plugin.store.getIndexedDocuments(() => this.closed || (token !== undefined && this.renderToken !== token)) : file ? [await this.plugin.store.getDocument(file)] : [];
     const result = { key, documents, cards: documents.flatMap(document => this.buildCards(document)) };
-    if (!this.closed && key === `${this.plugin.store.version}:${this.annotationScope}:${this.sourceFile()?.path ?? ""}`) this.cardCache = result;
+    if (!this.closed && (token === undefined || token === this.renderToken) && documents.length <= 64 && result.cards.length <= 2000 && key === `${this.plugin.store.version}:${this.annotationScope}:${this.sourceFile()?.path ?? ""}`) this.cardCache = result;
     return result;
   }
 
@@ -208,7 +208,7 @@ export class AnnotationSidebarView extends ItemView {
     const token = ++this.renderToken;
     const container = this.containerEl.children[1] ?? this.containerEl;
     const file = this.sourceFile();
-    const { documents, cards: rawCards } = await this.loadCards(file);
+    const { documents, cards: rawCards } = await this.loadCards(file, token);
     if (token !== this.renderToken || this.closed || this.sourceFile()?.path !== file?.path) return;
     if (this.searchTimer !== null) { window.clearTimeout(this.searchTimer); this.searchTimer = null; }
     if (this.cardComponent) { this.removeChild(this.cardComponent); this.cardComponent = null; }
@@ -258,7 +258,7 @@ export class AnnotationSidebarView extends ItemView {
       return;
     }
     const token = ++this.renderToken;
-    const { documents, cards: rawCards } = await this.loadCards(file);
+    const { documents, cards: rawCards } = await this.loadCards(file, token);
     if (this.closed || token !== this.renderToken || this.sourceFile()?.path !== file?.path) return;
     const tagSelect = root.querySelector<HTMLSelectElement>(".yh-ov-tag-filter");
     if (tagSelect) this.updateTagOptions(tagSelect, rawCards);

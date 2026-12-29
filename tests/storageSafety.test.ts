@@ -98,6 +98,42 @@ test("library lookup skips hashing books without sidecars", async () => {
   assert.equal(vault.adapter.files.has(store.toSidecarPath(vault.source.path)), false);
 });
 
+test("1000 books reuse summaries, bound documents and cancellable queries without unbounded retention", async () => {
+  const vault = new FakeVault(), adapter = vault.adapter;
+  const files = Array.from({length:1000}, (_,i) => new FakeFile("book"+i+".pdf"));
+  const byPath = new Map(files.map(f=>[f.path,f]));
+  vault.getAbstractFileByPath = path => byPath.get(path) ?? null;
+  const store = new AnnotationStore(createApp(vault) as never);
+  let reads=0;
+  const read = adapter.read.bind(adapter);
+  adapter.read = async path => { if (path.endsWith(".pdf.json")) reads++; return read(path); };
+  Object.assign(adapter,{stat: async (path:string) => adapter.files.has(path) ? {mtime:1,size:adapter.files.get(path)!.length} : null});
+  for (const f of files) adapter.files.set(store.toSidecarPath(f.path), JSON.stringify({
+    filePath:f.path, pdfHighlights:[], pdfProgress:{pageNumber:1,totalPages:4,percent:0.25,lastRead:"2026-01-01"},
+    readingNoteBinding: f === files[7] ? {notePath:"notes/a.md",schemaVersion:1} : undefined,
+  }));
+  await store.initialize();
+  assert.equal(reads,1000);
+  reads=0;
+  const hot = new AnnotationStore(createApp(vault) as never);
+  await hot.initialize();
+  for (const f of files) assert.equal((await hot.getReadingSummary(f))?.pdfProgress?.percent,0.25);
+  assert.equal(reads,0);
+  assert.equal((await hot.getBoundDocuments("unrelated.md")).length,0);
+  assert.equal(reads,0);
+  assert.equal((await hot.getBoundDocuments("notes/a.md"))[0].filePath,files[7].path);
+  assert.equal(reads,1);
+  assert.deepEqual(await hot.getIndexedDocuments(()=>reads>5),[]);
+  for (let i=0;i<10;i++) for (const f of files.slice(0,100)) await hot.getDocument(f);
+  assert.ok(files.filter(f=>hot.getCachedDocument(f.path)).length<=64);
+  const path=store.toSidecarPath(files[99].path);
+  const doc=JSON.parse(adapter.files.get(path)!);
+  doc.pdfProgress={...doc.pdfProgress,pageNumber:4,percent:1};
+  adapter.files.set(path,JSON.stringify(doc));
+  assert.equal((await hot.getReadingSummary(files[99]))?.pdfProgress?.percent,1);
+  assert.equal((await hot.getDocument(files[99])).pdfProgress?.pageNumber,4);
+});
+
 test("progress-only opens never read a book binary, even on the first write", async () => {
   for (const ext of ["pdf","epub"]) {
     const vault = new FakeVault(), file=vault.source;

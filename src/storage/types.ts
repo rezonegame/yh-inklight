@@ -165,6 +165,13 @@ export interface ReadingNoteBinding {
 }
 
 export interface AnnotationIndexEntry {
+  summary?: {
+    mtime: number;
+    size: number;
+    notePath?: string;
+    epubProgress?: EpubReadingProgress;
+    pdfProgress?: PdfReadingProgress;
+  };
   filePath: string;
   sidecarPath: string;
   fileHash: string;

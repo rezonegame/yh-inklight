@@ -32,7 +32,7 @@ test("note rename follows explicit binding and deletion clears it without restor
   const cancelled: string[] = [];
   const app = { vault: { getAbstractFileByPath: (path: string) => path === source.path ? source : path === note.path ? note : null } };
   const store = {
-    getIndexedDocuments: async () => [current],
+    getBoundDocuments: async () => [current],
     mutateDocument: async (_file: TFile, update: (value: FileAnnotationDocument) => FileAnnotationDocument) => {
       current = update(current);
       return current;
@@ -75,7 +75,7 @@ test("moving or deleting a note folder follows and clears nested bindings", asyn
   Object.assign(folder, { path: "new-notes" });
   const app = { vault: { getAbstractFileByPath: (path: string) => path === source.path ? source : null } };
   const store = {
-    getIndexedDocuments: async () => [current],
+    getBoundDocuments: async () => [current],
     mutateDocument: async (_file: TFile, update: (value: FileAnnotationDocument) => FileAnnotationDocument) => {
       current = update(current);
       return current;

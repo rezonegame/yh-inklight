@@ -1,4 +1,4 @@
-/** Unified ebook/PDF library. Keep the view ID so saved Obsidian layouts survive. */
+/** Unified ebook/PDF library with incremental progress summaries. Keep the view ID so saved Obsidian layouts survive. */
 import { ItemView, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import { AnnotationStore } from "../storage/annotationStore";
 import { EpubReadingProfile, SUPPORTED_BOOK_EXTENSIONS } from "../storage/types";
@@ -15,7 +15,8 @@ export class ReadingLibraryView extends ItemView {
   private searchTimer?: number;
   private observer?: IntersectionObserver;
   private generation = 0;
-  private observedStoreVersion: number;
+  private readonly pending = new Set<TFile>();
+  private updateTimer: number | null = null;
   private entries: Array<{ file: TFile; item: ReadingLibraryItem }> = [];
   private query: ReadingLibraryQuery = { ...DEFAULT_READING_LIBRARY_QUERY };
   private resultsEl!: HTMLElement;
@@ -41,7 +42,7 @@ export class ReadingLibraryView extends ItemView {
     private readonly viewModeStorageKey: string,
   ) {
     super(leaf);
-    this.observedStoreVersion = store.version;
+
   }
 
   getViewType(): string { return EPUB_BOOKSHELF_VIEW_TYPE; }
@@ -58,17 +59,24 @@ export class ReadingLibraryView extends ItemView {
       if (file instanceof TFile && (file.extension.toLowerCase() === "pdf"
         || (SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(file.extension.toLowerCase()))) this.refresh();
     }));
-    this.registerInterval(window.setInterval(() => {
-      if (this.observedStoreVersion !== this.store.version) {
-        this.observedStoreVersion = this.store.version;
-        this.refresh(5000);
-      }
-    }, 1000));
+    this.register(this.store.onSummaryChange(file => {
+      if (file.extension === "md") return;
+      this.pending.add(file);
+      if (this.updateTimer !== null) return;
+      this.updateTimer = window.setTimeout(() => {
+        this.updateTimer = null;
+        const files = [...this.pending];
+        this.pending.clear();
+        void this.updateEntries(files);
+      }, 250);
+    }));
     await this.render();
   }
 
   async onClose(): Promise<void> {
     this.generation++;
+    this.pending.clear();
+    if (this.updateTimer !== null) window.clearTimeout(this.updateTimer);
     this.observer?.disconnect();
     window.clearTimeout(this.searchTimer);
     this.coverGeneration++;
@@ -95,6 +103,31 @@ export class ReadingLibraryView extends ItemView {
     this.refresh();
   }
 
+  private async updateEntries(files: TFile[]): Promise<void> {
+    const generation = this.generation;
+    let changed = false;
+    for (const file of files) {
+      const entry = this.entries.find(row => row.file === file);
+      if (!entry) continue;
+      const item = await this.item(file);
+      if (generation !== this.generation) return;
+      if (JSON.stringify(item) !== JSON.stringify(entry.item)) {
+        entry.item = item;
+        changed = true;
+      }
+    }
+    if (changed) this.renderResults();
+  }
+
+  private async item(file: TFile): Promise<ReadingLibraryItem> {
+    const summary = await this.store.getReadingSummary(file).catch(error => {
+      console.warn("yh-inklight: cannot read progress", error);
+      return undefined;
+    });
+    return createReadingLibraryItem({ path:file.path, basename:file.basename, extension:file.extension,
+      parentPath:file.parent?.path ?? "" }, summary?.epubProgress, summary?.pdfProgress, this.isPdfProgressTrackingEnabled());
+  }
+
   private async render(): Promise<void> {
     const generation = ++this.generation;
     const files = this.app.vault.getFiles()
@@ -102,22 +135,9 @@ export class ReadingLibraryView extends ItemView {
         || (SUPPORTED_BOOK_EXTENSIONS as readonly string[]).includes(file.extension.toLowerCase()))
       .sort((a, b) => a.path.localeCompare(b.path));
     const items: Array<{ file: TFile; item: ReadingLibraryItem }> = [];
-    for (const file of files) {
-      try {
-        const document = await this.store.getExistingDocument(file);
-        items.push({ file, item: createReadingLibraryItem(
-          { path: file.path, basename: file.basename, extension: file.extension,
-            parentPath: file.parent?.path ?? "" },
-          document?.epubProgress, document?.pdfProgress, this.isPdfProgressTrackingEnabled(),
-        ) });
-      } catch (error) {
-        console.warn(`yh-inklight: cannot read library progress for ${file.path}`, error);
-        items.push({ file, item: createReadingLibraryItem(
-          { path: file.path, basename: file.basename, extension: file.extension,
-            parentPath: file.parent?.path ?? "" },
-          undefined, undefined, this.isPdfProgressTrackingEnabled(),
-        ) });
-      }
+    for (let i = 0; i < files.length; i += 32) {
+      const batch = files.slice(i, i + 32);
+      items.push(...await Promise.all(batch.map(async file => ({ file, item: await this.item(file) }))));
       if (generation !== this.generation) return;
     }
     if (generation !== this.generation) return;
@@ -300,6 +320,7 @@ export class ReadingLibraryView extends ItemView {
         this.coverChecked.set(file.path, mtime);
         const blob = covers.get(file.path);
         if (blob) this.coverMemory.set(file.path, { mtime, blob });
+        while (this.coverChecked.size > 512) this.coverChecked.delete(this.coverChecked.keys().next().value!);
       }
     }
     if (generation !== this.coverGeneration) return;
@@ -318,6 +339,13 @@ export class ReadingLibraryView extends ItemView {
         this.objectUrls.delete(url);
       };
       image.src = url;
+    }
+    let bytes = Array.from(this.coverMemory.values()).reduce((sum, entry) => sum + entry.blob.size, 0);
+    for (const [path, entry] of this.coverMemory) {
+      if (bytes <= 12 * 1024 * 1024 && this.coverMemory.size <= 80) break;
+      bytes -= entry.blob.size;
+      this.coverMemory.delete(path);
+      this.coverChecked.delete(path);
     }
   }
 

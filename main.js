@@ -10926,6 +10926,9 @@ var AnnotationStore = class {
     this.local = local;
     this.unverified = /* @__PURE__ */ new Map();
     this.documents = /* @__PURE__ */ new Map();
+    this.costs = /* @__PURE__ */ new Map();
+    this.stamps = /* @__PURE__ */ new Map();
+    this.listeners = /* @__PURE__ */ new Set();
     this.documentWrites = /* @__PURE__ */ new Map();
     this.indexWriteTail = Promise.resolve();
     this.index = EMPTY_INDEX;
@@ -10969,6 +10972,81 @@ var AnnotationStore = class {
       new import_obsidian12.Notice("\u7D22\u5F15\u65E0\u6CD5\u6062\u590D\uFF0C\u5DF2\u6682\u505C\u7D22\u5F15\u5199\u5165\u3002\u8BF7\u4FDD\u7559\u6279\u6CE8\u548C\u5907\u4EFD\uFF0C\u68C0\u67E5\u6743\u9650\u540E\u91CD\u542F\u3002", 1e4);
       console.error("yh-inklight: index recovery stopped", error);
     }
+  }
+  onSummaryChange(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  forget(path) {
+    this.documents.delete(path);
+    this.costs.delete(path);
+    this.stamps.delete(path);
+  }
+  remember(path, doc, stamp) {
+    this.forget(path);
+    this.documents.set(path, doc);
+    this.stamps.set(path, stamp);
+    const cost = JSON.stringify(doc).length * 2;
+    this.costs.set(path, cost);
+    let bytes = Array.from(this.costs.values()).reduce((sum, v3) => sum + v3, 0);
+    if (this.documents.size <= 64 && bytes <= 16 * 1024 * 1024) return;
+    const open = /* @__PURE__ */ new Set();
+    this.app.workspace?.iterateAllLeaves?.((leaf) => {
+      const view = leaf.view;
+      if (view.file) open.add(view.file.path);
+    });
+    for (const [key, size] of this.costs) {
+      if (this.documents.size <= 64 && bytes <= 16 * 1024 * 1024) break;
+      const sidecar = this.toSidecarPath(key);
+      if (key === path || open.has(key) || this.documentWrites.has(sidecar) || this.unverified.has(sidecar)) continue;
+      this.forget(key);
+      bytes -= size;
+    }
+  }
+  async stamp(path) {
+    const stat = await this.app.vault.adapter.stat?.(this.toSidecarPath(path)).catch(() => null);
+    return stat ? stat.mtime + ":" + stat.size : "";
+  }
+  async summaryEntry(doc, path) {
+    const stat = await this.app.vault.adapter.stat?.(path);
+    return { ...this.toIndexEntry(doc, path), summary: {
+      mtime: stat?.mtime ?? 0,
+      size: stat?.size ?? 0,
+      notePath: doc.readingNoteBinding?.notePath,
+      epubProgress: doc.epubProgress,
+      pdfProgress: doc.pdfProgress
+    } };
+  }
+  async getReadingSummary(file) {
+    const path = file.path;
+    const row = this.index.files[path];
+    const stamp = await this.stamp(path);
+    if (row?.summary && stamp && stamp === row.summary.mtime + ":" + row.summary.size) return row.summary;
+    if (!row && !stamp && !await this.app.vault.adapter.exists(this.toSidecarPath(path))) return void 0;
+    const doc = await this.getExistingDocument(file);
+    if (!doc || path !== file.path) return void 0;
+    const next = await this.summaryEntry(doc, this.toSidecarPath(path));
+    if (this.index.files[path] === row && stamp === next.summary.mtime + ":" + next.summary.size) {
+      this.index = { ...this.index, files: { ...this.index.files, [path]: next } };
+    }
+    return next.summary;
+  }
+  async getBoundDocuments(note) {
+    const result = [];
+    for (const path of Object.keys(this.index.files)) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof import_obsidian12.TFile) || file.extension === "md") continue;
+      try {
+        const target = (await this.getReadingSummary(file))?.notePath;
+        if (target === note || target?.startsWith(note + "/")) {
+          const doc = await this.getExistingDocument(file);
+          if (doc) result.push(doc);
+        }
+      } catch {
+        new import_obsidian12.Notice("\u65E0\u6CD5\u6838\u5BF9\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A\uFF1A" + path);
+      }
+    }
+    return result;
   }
   getCachedDocument(filePath) {
     return this.documents.get(this.toCacheKey(filePath)) ?? null;
@@ -11037,19 +11115,22 @@ var AnnotationStore = class {
       if ((i3 + 1) % 10 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
-  async getIndexedDocuments() {
+  async getIndexedDocuments(cancelled = () => false) {
     const documents = [];
     const filePaths = Object.keys(this.index.files).sort((left, right) => left.localeCompare(right));
     let skipped = this.invalidPaths.size;
+    let processed = 0;
     for (const filePath of filePaths) {
+      if (cancelled()) return [];
+      if (++processed % 32 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
       const file = this.app.vault.getAbstractFileByPath(filePath);
       if (!(file instanceof import_obsidian12.TFile)) {
         skipped++;
         continue;
       }
       try {
-        const document2 = await this.getFreshDocument(file);
-        if (!await this.app.vault.adapter.exists(this.toSidecarPath(filePath))) {
+        const document2 = await this.getExistingDocument(file);
+        if (!document2) {
           skipped++;
           continue;
         }
@@ -11069,15 +11150,18 @@ var AnnotationStore = class {
     if (this.unverified.has(sidecar)) await this.enqueueDocument(filePath, () => this.checkDelete(sidecar), filePath, true);
     if (file.path !== filePath) return this.getDocument(file);
     const cacheKey = this.toCacheKey(filePath);
+    const stamp = await this.stamp(filePath);
     const cached = this.documents.get(cacheKey);
+    if (cached && this.stamps.get(cacheKey) === stamp) return cached;
     if (cached) {
-      return cached;
+      this.forget(cacheKey);
+      this.changeVersion++;
     }
     const document2 = await this.readDocumentFromDisk(file);
     if (file.path !== filePath || this.documentWrites.has(this.toSidecarPath(filePath))) return this.getDocument(file);
     const committed = this.documents.get(cacheKey);
     if (committed) return committed;
-    this.documents.set(cacheKey, document2);
+    this.remember(cacheKey, document2, stamp);
     return document2;
   }
   async getFreshDocument(file) {
@@ -11111,10 +11195,10 @@ var AnnotationStore = class {
         if (latest !== raw || file.stat.mtime !== mtime) throw new Error("\u6587\u4EF6\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4");
         return content;
       });
-      this.documents.delete(this.toCacheKey(file.path));
+      this.forget(this.toCacheKey(file.path));
       if (await adapter.read(path) !== content) throw new Error("\u5199\u5165\u540E\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5");
       this.changeVersion++;
-      this.documents.set(this.toCacheKey(file.path), this.normalizeDocument(next, file.path));
+      this.remember(this.toCacheKey(file.path), this.normalizeDocument(next, file.path), await this.stamp(file.path));
     });
   }
   invalidateRelocation(file) {
@@ -11243,7 +11327,7 @@ var AnnotationStore = class {
       if (!valid()) return null;
       throw changed;
     } catch (error) {
-      this.documents.delete(key);
+      this.forget(key);
       if (submitted) {
         const pending2 = { source: path, before: await this.hashString(submitted.before), after: await this.hashString(submitted.after) };
         this.unverified.set(sidecar, pending2);
@@ -11297,9 +11381,16 @@ var AnnotationStore = class {
     }
   }
   async publishDocument(file, disk, next, sidecar) {
-    this.documents.set(this.toCacheKey(next.filePath), next);
+    this.remember(this.toCacheKey(next.filePath), next, await this.stamp(next.filePath));
     this.changeVersion++;
     await this.indexCommittedDocument(next, sidecar);
+    for (const listener of this.listeners) {
+      try {
+        listener(file);
+      } catch (error) {
+        console.warn("yh-inklight: library refresh failed", error);
+      }
+    }
     if (this.annotationChangeListener && readingAnnotationsChanged(disk, next)) {
       try {
         this.annotationChangeListener(file);
@@ -11311,7 +11402,7 @@ var AnnotationStore = class {
   }
   async indexCommittedDocument(document2, sidecar) {
     try {
-      await this.updateIndex(this.toIndexEntry(document2, sidecar));
+      await this.updateIndex(await this.summaryEntry(document2, sidecar));
     } catch (error) {
       console.error("yh-inklight: index update failed after sidecar commit", error);
       new import_obsidian12.Notice("\u6279\u6CE8\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u7D22\u5F15\u66F4\u65B0\u5931\u8D25\u3002\u8BF7\u68C0\u67E5\u540C\u6B65\u72B6\u6001\u548C\u5199\u5165\u6743\u9650\u3002");
@@ -11450,9 +11541,9 @@ var AnnotationStore = class {
         await adapter.write(target, content);
       }
       this.verifyPersistedDocument(next, await this.readExistingJson(target), target);
-      await this.updateIndex(this.toIndexEntry(next, target), from);
-      this.documents.delete(this.toCacheKey(from));
-      this.documents.set(this.toCacheKey(to), next);
+      await this.updateIndex(await this.summaryEntry(next, target), from);
+      this.forget(this.toCacheKey(from));
+      this.remember(this.toCacheKey(to), next, await this.stamp(to));
       this.changeVersion++;
       await updateNote?.(next);
       await this.migrateExcerptFile(from, to, next.readingNoteBinding?.notePath);
@@ -11809,7 +11900,7 @@ ${body}`;
   }
   assertOwner(document2, source) {
     if (document2?.filePath === source) return;
-    this.documents.delete(this.toCacheKey(source));
+    this.forget(this.toCacheKey(source));
     new import_obsidian12.Notice("\u6279\u6CE8\u6587\u4EF6\u6765\u6E90\u51B2\u7A81\uFF0C\u5DF2\u505C\u6B62\u8BFB\u5199\u3002\u8BF7\u5907\u4EFD .obsidian-annotations \u5E76\u6838\u5BF9\u6765\u6E90\u8DEF\u5F84\u3002", 8e3);
     throw new AnnotationStoreReadError(this.toSidecarPath(source), new Error("\u6279\u6CE8\u6765\u6E90\u4E0D\u5339\u914D"));
   }
@@ -11859,7 +11950,7 @@ ${body}`;
         if (i3 && i3 % 32 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
         const path = paths[i3];
         const existing = byPath.get(path);
-        if (existing) {
+        if (existing?.summary) {
           files[existing.filePath] = existing;
           continue;
         }
@@ -11868,7 +11959,7 @@ ${body}`;
           const doc = JSON.parse(content);
           validateSidecar(doc);
           if (this.toSidecarPath(doc.filePath) !== path) throw new Error("\u6765\u6E90\u4E0D\u5339\u914D");
-          files[doc.filePath] = this.toIndexEntry(this.normalizeDocument(doc, doc.filePath), path);
+          files[doc.filePath] = await this.summaryEntry(this.normalizeDocument(doc, doc.filePath), path);
         } catch {
           this.invalidPaths.add(path);
         }
@@ -12389,12 +12480,12 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     const file = this.sourcePath ? this.app.vault.getAbstractFileByPath(this.sourcePath) : null;
     return file instanceof import_obsidian14.TFile ? file : null;
   }
-  async loadCards(file) {
+  async loadCards(file, token) {
     const key = `${this.plugin.store.version}:${this.annotationScope}:${file?.path ?? ""}`;
     if (this.cardCache?.key === key) return this.cardCache;
-    const documents = this.annotationScope === "all" ? await this.plugin.store.getIndexedDocuments() : file ? [await this.plugin.store.getDocument(file)] : [];
+    const documents = this.annotationScope === "all" ? await this.plugin.store.getIndexedDocuments(() => this.closed || token !== void 0 && this.renderToken !== token) : file ? [await this.plugin.store.getDocument(file)] : [];
     const result = { key, documents, cards: documents.flatMap((document2) => this.buildCards(document2)) };
-    if (!this.closed && key === `${this.plugin.store.version}:${this.annotationScope}:${this.sourceFile()?.path ?? ""}`) this.cardCache = result;
+    if (!this.closed && (token === void 0 || token === this.renderToken) && documents.length <= 64 && result.cards.length <= 2e3 && key === `${this.plugin.store.version}:${this.annotationScope}:${this.sourceFile()?.path ?? ""}`) this.cardCache = result;
     return result;
   }
   refreshChapterReview(path) {
@@ -12417,7 +12508,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     const token = ++this.renderToken;
     const container = this.containerEl.children[1] ?? this.containerEl;
     const file = this.sourceFile();
-    const { documents, cards: rawCards } = await this.loadCards(file);
+    const { documents, cards: rawCards } = await this.loadCards(file, token);
     if (token !== this.renderToken || this.closed || this.sourceFile()?.path !== file?.path) return;
     if (this.searchTimer !== null) {
       window.clearTimeout(this.searchTimer);
@@ -12471,7 +12562,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       return;
     }
     const token = ++this.renderToken;
-    const { documents, cards: rawCards } = await this.loadCards(file);
+    const { documents, cards: rawCards } = await this.loadCards(file, token);
     if (this.closed || token !== this.renderToken || this.sourceFile()?.path !== file?.path) return;
     const tagSelect = root.querySelector(".yh-ov-tag-filter");
     if (tagSelect) this.updateTagOptions(tagSelect, rawCards);
@@ -16630,6 +16721,8 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     this.viewModeStorageKey = viewModeStorageKey;
     this.renderTimer = null;
     this.generation = 0;
+    this.pending = /* @__PURE__ */ new Set();
+    this.updateTimer = null;
     this.entries = [];
     this.query = { ...DEFAULT_READING_LIBRARY_QUERY };
     this.viewMode = "list";
@@ -16637,7 +16730,6 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     this.objectUrls = /* @__PURE__ */ new Set();
     this.coverMemory = /* @__PURE__ */ new Map();
     this.coverChecked = /* @__PURE__ */ new Map();
-    this.observedStoreVersion = store.version;
   }
   getViewType() {
     return EPUB_BOOKSHELF_VIEW_TYPE;
@@ -16657,16 +16749,23 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     this.registerEvent(this.app.vault.on("modify", (file) => {
       if (file instanceof import_obsidian21.TFile && (file.extension.toLowerCase() === "pdf" || SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase()))) this.refresh();
     }));
-    this.registerInterval(window.setInterval(() => {
-      if (this.observedStoreVersion !== this.store.version) {
-        this.observedStoreVersion = this.store.version;
-        this.refresh(5e3);
-      }
-    }, 1e3));
+    this.register(this.store.onSummaryChange((file) => {
+      if (file.extension === "md") return;
+      this.pending.add(file);
+      if (this.updateTimer !== null) return;
+      this.updateTimer = window.setTimeout(() => {
+        this.updateTimer = null;
+        const files = [...this.pending];
+        this.pending.clear();
+        void this.updateEntries(files);
+      }, 250);
+    }));
     await this.render();
   }
   async onClose() {
     this.generation++;
+    this.pending.clear();
+    if (this.updateTimer !== null) window.clearTimeout(this.updateTimer);
     this.observer?.disconnect();
     window.clearTimeout(this.searchTimer);
     this.coverGeneration++;
@@ -16690,38 +16789,40 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     this.coverChecked.delete(path);
     this.refresh();
   }
+  async updateEntries(files) {
+    const generation = this.generation;
+    let changed = false;
+    for (const file of files) {
+      const entry = this.entries.find((row) => row.file === file);
+      if (!entry) continue;
+      const item = await this.item(file);
+      if (generation !== this.generation) return;
+      if (JSON.stringify(item) !== JSON.stringify(entry.item)) {
+        entry.item = item;
+        changed = true;
+      }
+    }
+    if (changed) this.renderResults();
+  }
+  async item(file) {
+    const summary = await this.store.getReadingSummary(file).catch((error) => {
+      console.warn("yh-inklight: cannot read progress", error);
+      return void 0;
+    });
+    return createReadingLibraryItem({
+      path: file.path,
+      basename: file.basename,
+      extension: file.extension,
+      parentPath: file.parent?.path ?? ""
+    }, summary?.epubProgress, summary?.pdfProgress, this.isPdfProgressTrackingEnabled());
+  }
   async render() {
     const generation = ++this.generation;
     const files = this.app.vault.getFiles().filter((file) => file.extension.toLowerCase() === "pdf" || SUPPORTED_BOOK_EXTENSIONS.includes(file.extension.toLowerCase())).sort((a3, b3) => a3.path.localeCompare(b3.path));
     const items = [];
-    for (const file of files) {
-      try {
-        const document2 = await this.store.getExistingDocument(file);
-        items.push({ file, item: createReadingLibraryItem(
-          {
-            path: file.path,
-            basename: file.basename,
-            extension: file.extension,
-            parentPath: file.parent?.path ?? ""
-          },
-          document2?.epubProgress,
-          document2?.pdfProgress,
-          this.isPdfProgressTrackingEnabled()
-        ) });
-      } catch (error) {
-        console.warn(`yh-inklight: cannot read library progress for ${file.path}`, error);
-        items.push({ file, item: createReadingLibraryItem(
-          {
-            path: file.path,
-            basename: file.basename,
-            extension: file.extension,
-            parentPath: file.parent?.path ?? ""
-          },
-          void 0,
-          void 0,
-          this.isPdfProgressTrackingEnabled()
-        ) });
-      }
+    for (let i3 = 0; i3 < files.length; i3 += 32) {
+      const batch = files.slice(i3, i3 + 32);
+      items.push(...await Promise.all(batch.map(async (file) => ({ file, item: await this.item(file) }))));
       if (generation !== this.generation) return;
     }
     if (generation !== this.generation) return;
@@ -16930,6 +17031,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
         this.coverChecked.set(file.path, mtime);
         const blob = covers.get(file.path);
         if (blob) this.coverMemory.set(file.path, { mtime, blob });
+        while (this.coverChecked.size > 512) this.coverChecked.delete(this.coverChecked.keys().next().value);
       }
     }
     if (generation !== this.coverGeneration) return;
@@ -16948,6 +17050,13 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
         this.objectUrls.delete(url);
       };
       image.src = url;
+    }
+    let bytes = Array.from(this.coverMemory.values()).reduce((sum, entry) => sum + entry.blob.size, 0);
+    for (const [path, entry] of this.coverMemory) {
+      if (bytes <= 12 * 1024 * 1024 && this.coverMemory.size <= 80) break;
+      bytes -= entry.blob.size;
+      this.coverMemory.delete(path);
+      this.coverChecked.delete(path);
     }
   }
   releaseObjectUrls() {
@@ -17169,7 +17278,7 @@ var ReadingNoteLifecycle = class {
   }
   async onNoteRenamed(file, oldPath) {
     if (!(file instanceof import_obsidian24.TFolder) && (!(file instanceof import_obsidian24.TFile) || file.extension.toLowerCase() !== "md")) return;
-    const documents = await this.store.getIndexedDocuments();
+    const documents = await this.store.getBoundDocuments(oldPath);
     for (const document2 of documents) {
       const binding = document2.readingNoteBinding;
       if (!binding) continue;
@@ -17187,7 +17296,7 @@ var ReadingNoteLifecycle = class {
   }
   async onNoteDeleted(file) {
     if (!(file instanceof import_obsidian24.TFolder) && (!(file instanceof import_obsidian24.TFile) || file.extension.toLowerCase() !== "md")) return;
-    const documents = await this.store.getIndexedDocuments();
+    const documents = await this.store.getBoundDocuments(file.path);
     for (const document2 of documents) {
       const binding = document2.readingNoteBinding;
       if (!binding || !movedNotePath(binding.notePath, file.path, file.path)) continue;

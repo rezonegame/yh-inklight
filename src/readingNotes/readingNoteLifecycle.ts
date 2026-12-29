@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Vault 文件改名/删除事件、sidecar 显式绑定与阅读笔记投影
- * [OUTPUT]: 使用迁移快照保守更新笔记路径和来源链接，删除笔记时清除绑定
+ * [OUTPUT]: 按绑定摘要反查，使用迁移快照保守更新笔记路径和来源链接，删除笔记时清除绑定
  * [POS]: readingNotes 生命周期编排层，不恢复已删除的手写内容
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -31,7 +31,7 @@ export class ReadingNoteLifecycle {
 
   async onNoteRenamed(file: TAbstractFile, oldPath: string): Promise<void> {
     if (!(file instanceof TFolder) && (!(file instanceof TFile) || file.extension.toLowerCase() !== "md")) return;
-    const documents = await this.store.getIndexedDocuments();
+    const documents = await this.store.getBoundDocuments(oldPath);
     for (const document of documents) {
       const binding = document.readingNoteBinding;
       if (!binding) continue;
@@ -52,7 +52,7 @@ export class ReadingNoteLifecycle {
 
   async onNoteDeleted(file: TAbstractFile): Promise<void> {
     if (!(file instanceof TFolder) && (!(file instanceof TFile) || file.extension.toLowerCase() !== "md")) return;
-    const documents = await this.store.getIndexedDocuments();
+    const documents = await this.store.getBoundDocuments(file.path);
     for (const document of documents) {
       const binding = document.readingNoteBinding;
       if (!binding || !movedNotePath(binding.notePath, file.path, file.path)) continue;
