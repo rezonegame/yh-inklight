@@ -5,7 +5,7 @@
  *          EpubThemeManager 的主题颜色解析、设备独立排版 profile 服务与本机封面缓存
  * [OUTPUT]: 对外提供 EpubReaderView，将 foliate-js 渲染引擎嵌入 Obsidian leaf，
  *          承载工具栏、分层目录、搜索、预览与会话返回、阅读区（iframe）、进度条、
- *          选区上下文菜单、标注 CRUD、进度持久化、阅读时间追踪及开书后异步封面缓存；搜索、选区、布局和 iframe 导航由专用控制器承载
+ *          选区上下文菜单、标注 CRUD、进度持久化、前台会话计时及开书后异步封面缓存；搜索、选区、布局和 iframe 导航由专用控制器承载
  * [POS]: epub 模块的唯一视图入口，由插件主类通过 registerView 注册；SVG 高亮通过导出的 shadow parts 使用外部 CSS
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -31,6 +31,7 @@ import {
 	normalizeEpubReadingProfile,
 	SUPPORTED_BOOK_EXTENSIONS,
 } from "../storage/types";
+import { EpubProgressManager } from "./EpubProgressManager";
 import { AnnotationStore } from "../storage/annotationStore";
 import {
 	normalizeCfi,
@@ -74,13 +75,6 @@ const PROGRESS_SAVE_DEBOUNCE_MS = 2_000;
 const CONTEXT_MENU_DISMISS_MS = 300;
 
 // ---- 辅助类型 ----
-
-/** 阅读时间追踪器状态快照 */
-interface ReadingTimeSnapshot {
-	readingTimeSeconds: number;
-	lastFlushTimestamp: number;
-}
-
 
 interface FoliateRelocateDetail {
 	cfi?: string;
@@ -204,7 +198,11 @@ export class EpubReaderView extends FileView {
 
 	// ---- 定时器 / 追踪 ----
 
-	private readingTimeSeconds = 0;
+	private readonly clock = new EpubProgressManager();
+	private get readingTimeSeconds(): number { return this.clock.seconds; }
+	private bookSession = 0;
+	private progressFile: TFile | null = null;
+	private lastSaved = "";
 	private readingTimeFlushTimer: number | null = null;
 	private progressSaveTimer: number | null = null;
 	private wheelDebounceTimer: number | null = null;
@@ -212,10 +210,7 @@ export class EpubReaderView extends FileView {
 	private contextMenuDismissTimer: number | null = null;
 	private resizeRestoreTimer: number | null = null;
 	private resizeObserver: ResizeObserver | null = null;
-	private visibilityHandler: (() => void) | null = null;
-	private blurHandler: (() => void) | null = null;
-	private focusHandler: (() => void) | null = null;
-	private lastFlushTimestamp = 0;
+
 
 	// ---- DOM 容器引用 ----
 
@@ -368,6 +363,8 @@ export class EpubReaderView extends FileView {
 
 	/** 视图关闭时释放 foliate 资源与定时器 */
 	override async onClose(): Promise<void> {
+		this.bookSession++;
+		await this.finishBook();
 		await this.flushProfileSave();
 		this.stopReadingTimeTracker();
 		this.dismissContextMenu();
@@ -386,16 +383,23 @@ export class EpubReaderView extends FileView {
 	 * @param file - 用户打开的 EPUB TFile
 	 */
 	override async onLoadFile(file: TFile): Promise<void> {
+		const session = ++this.bookSession;
+		await this.finishBook();
 		await this.flushProfileSave();
+		if (session !== this.bookSession) return;
 		this.destroyRendition();
 
 		try {
 			const sourceMtime = file.stat.mtime;
 			const arrayBuffer = await this.app.vault.readBinary(file);
-			this.foliateView = await createFoliateView(this.readerContainerEl);
+			if (session !== this.bookSession) return;
+			const view = await createFoliateView(this.readerContainerEl);
+			if (session !== this.bookSession) { view.close?.(); return; }
+			this.foliateView = view;
 			this.configureFoliateView(this.foliateView);
 			this.registerFoliateEvents(this.foliateView);
 			await openBookFromBuffer(this.foliateView, arrayBuffer, file.name);
+			if (session !== this.bookSession) return;
 			guardPaginatorResize(this.foliateView);
 			// The overlay lives in the renderer's closed shadow root. Forward its
 			// parts through foliate-view so Obsidian's styles.css can style it.
@@ -413,10 +417,14 @@ export class EpubReaderView extends FileView {
 			this.applyFoliateAppearance();
 
 			await this.restoreProgress();
+			if (session !== this.bookSession) return;
+			this.progressFile = file;
+			this.updateActivity();
 
 			this.renderToolbar();
 			this.renderSidebar();
 		} catch (error) {
+			if (session !== this.bookSession) return;
 			console.error("yh-inklight: EPUB load failed", error);
 			new Notice(`墨光 EPUB 加载失败: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -434,10 +442,11 @@ export class EpubReaderView extends FileView {
 	 * @param _file - 即将卸载的 TFile（未使用）
 	 */
 	override async onUnloadFile(_file: TFile): Promise<void> {
+		if (this.progressFile && _file !== this.progressFile) return;
+		const session = ++this.bookSession;
+		await this.finishBook();
 		await this.flushProfileSave();
-		await this.flushReadingTime();
-		await this.saveCurrentProgress();
-		this.destroyRendition();
+		if (session === this.bookSession) this.destroyRendition();
 	}
 
 	// ================================================================
@@ -1117,7 +1126,9 @@ export class EpubReaderView extends FileView {
 			window.clearTimeout(this.progressSaveTimer);
 		}
 
+		const session = this.bookSession;
 		this.progressSaveTimer = window.setTimeout(() => {
+			if (this.bookSession !== session || !this.clock.active) return;
 			this.progressSaveTimer = null;
 			void this.saveCurrentProgress(cfi, percent);
 		}, PROGRESS_SAVE_DEBOUNCE_MS);
@@ -1130,10 +1141,9 @@ export class EpubReaderView extends FileView {
 	 * @param percentOverride - 可选的百分比覆盖值
 	 */
 	private async saveCurrentProgress(cfiOverride?: string, percentOverride?: number): Promise<void> {
-		if (!this.file) {
-			return;
-		}
-
+		const file = this.progressFile;
+		if (!file) return;
+		const session = this.bookSession;
 		const cfi = cfiOverride ?? this.currentCfi;
 		const percent = percentOverride ?? this.currentPercent;
 
@@ -1150,10 +1160,19 @@ export class EpubReaderView extends FileView {
 			estimatedRemainingMinutes: this.estimateRemainingMinutes(),
 		};
 
-		try {
-			await this.store.saveEpubProgress(this.file, progress);
-		} catch (error) {
-			console.error("yh-inklight: EPUB progress save failed", error);
+		const fingerprint = JSON.stringify([cfi, percent, progress.chapter, progress.readingTimeSeconds]);
+		if (fingerprint === this.lastSaved) return;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			try {
+				await this.store.saveEpubProgress(file, progress);
+				if (session === this.bookSession) this.lastSaved = fingerprint;
+				return;
+			} catch (error) {
+				if (attempt || this.progressFile !== file || this.bookSession !== session) {
+					console.error("yh-inklight: EPUB progress save failed", error);
+					return;
+				}
+			}
 		}
 	}
 
@@ -1184,29 +1203,26 @@ export class EpubReaderView extends FileView {
 			return;
 		}
 
-		const document = await this.store.getDocument(this.file);
-		const progress = document.epubProgress;
-		if (!progress) {
-			await showFoliateStart(this.foliateView);
-			this.restoreAnnotations();
-			return;
-		}
-
-		this.readingTimeSeconds = progress.readingTimeSeconds ?? 0;
-
-		const cfi = normalizeCfi(progress.cfi);
+		const view = this.foliateView;
+		const session = this.bookSession;
+		const progress = (await this.store.getDocument(this.file)).epubProgress;
+		if (session !== this.bookSession) return;
+		this.clock.reset(progress?.readingTimeSeconds ?? 0);
+		const cfi = normalizeCfi(progress?.cfi ?? "");
 		if (cfi) {
 			try {
-				await this.foliateView.goTo(cfi);
+				await view.goTo(cfi);
+				if (session !== this.bookSession) return;
 				this.currentCfi = cfi;
 			} catch {
-				await showFoliateStart(this.foliateView);
+				if (session !== this.bookSession) return;
+				await showFoliateStart(view);
 			}
 		} else {
-			await showFoliateStart(this.foliateView);
+			await showFoliateStart(view);
 		}
-
-		this.currentPercent = normalizePercent(progress.percent);
+		if (session !== this.bookSession) return;
+		if (progress) this.currentPercent = normalizePercent(progress.percent);
 		this.updateProgressBar(this.currentPercent);
 		this.restoreAnnotations();
 	}
@@ -1367,82 +1383,36 @@ export class EpubReaderView extends FileView {
 	 * 注册 visibilitychange/blur/focus 事件监听，启动定期 flush 定时器。
 	 */
 	private startReadingTimeTracker(): void {
-		this.lastFlushTimestamp = Date.now();
-
+		const doc = this.containerEl.ownerDocument;
+		const win = doc.defaultView ?? window;
+		this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.updateActivity()));
+		this.registerDomEvent(doc, "visibilitychange", () => this.updateActivity());
+		this.registerDomEvent(win, "blur", () => this.updateActivity(false));
+		this.registerDomEvent(win, "focus", () => this.updateActivity());
 		this.readingTimeFlushTimer = window.setInterval(() => {
-			void this.flushReadingTime();
+			this.updateActivity();
+			if (this.clock.active) void this.saveCurrentProgress();
 		}, READING_TIME_FLUSH_INTERVAL_MS);
-
-		this.visibilityHandler = () => {
-			if (document.hidden) {
-				void this.flushReadingTime();
-			} else {
-				this.lastFlushTimestamp = Date.now();
-			}
-		};
-		this.blurHandler = () => {
-			void this.flushReadingTime();
-		};
-		this.focusHandler = () => {
-			this.lastFlushTimestamp = Date.now();
-		};
-
-		document.addEventListener("visibilitychange", this.visibilityHandler);
-		window.addEventListener("blur", this.blurHandler);
-		window.addEventListener("focus", this.focusHandler);
 	}
 
-	/**
-	 * 停止阅读时间追踪。
-	 * 执行最后一次 flush，移除所有事件监听和定时器。
-	 */
+	private updateActivity(focused = this.containerEl.ownerDocument.hasFocus()): void {
+		const active = !!this.progressFile && this.app.workspace.activeLeaf === this.leaf &&
+			!this.containerEl.ownerDocument.hidden && focused;
+		if (this.clock.setActive(active)) void this.saveCurrentProgress();
+	}
+
+	private async finishBook(): Promise<void> {
+		if (this.progressSaveTimer !== null) window.clearTimeout(this.progressSaveTimer);
+		this.progressSaveTimer = null;
+		this.clock.setActive(false);
+		if (this.progressFile) await this.saveCurrentProgress();
+		this.progressFile = null;
+		this.lastSaved = "";
+	}
+
 	private stopReadingTimeTracker(): void {
-		if (this.readingTimeFlushTimer !== null) {
-			window.clearInterval(this.readingTimeFlushTimer);
-			this.readingTimeFlushTimer = null;
-		}
-
-		if (this.visibilityHandler) {
-			document.removeEventListener("visibilitychange", this.visibilityHandler);
-			this.visibilityHandler = null;
-		}
-
-		if (this.blurHandler) {
-			window.removeEventListener("blur", this.blurHandler);
-			this.blurHandler = null;
-		}
-
-		if (this.focusHandler) {
-			window.removeEventListener("focus", this.focusHandler);
-			this.focusHandler = null;
-		}
-	}
-
-	/**
-	 * Flush 阅读时间。
-	 * 计算自上次 flush 以来的经过时间（仅在页面可见时累计），
-	 * 累加到 readingTimeSeconds。
-	 */
-	private async flushReadingTime(): Promise<void> {
-		const now = Date.now();
-		const elapsed = Math.round((now - this.lastFlushTimestamp) / 1000);
-		this.lastFlushTimestamp = now;
-
-		if (elapsed > 0 && !document.hidden) {
-			this.readingTimeSeconds += elapsed;
-		}
-	}
-
-	/**
-	 * 获取当前阅读时间快照。
-	 *
-	 * @returns 包含累计秒数和上次 flush 时间戳的快照
-	 */
-	private getReadingTimeSnapshot(): ReadingTimeSnapshot {
-		return {
-			readingTimeSeconds: this.readingTimeSeconds,
-			lastFlushTimestamp: this.lastFlushTimestamp,
-		};
+		if (this.readingTimeFlushTimer !== null) window.clearInterval(this.readingTimeFlushTimer);
+		this.readingTimeFlushTimer = null;
 	}
 
 	// ================================================================
@@ -1497,8 +1467,8 @@ export class EpubReaderView extends FileView {
 	private destroyRendition(): void {
 		this.resizeObserver?.disconnect();
 		this.currentCfi = this.currentHref = this.currentChapter = "";
-		this.currentSectionIndex = this.currentPercent = this.readingTimeSeconds = 0;
-		this.lastFlushTimestamp = Date.now();
+		this.currentSectionIndex = this.currentPercent = 0;
+		this.clock.reset();
 		if (this.progressFill) this.updateProgressBar(0);
 		this.currentLoadedDoc = null;
 		this.jumps.length = 0;

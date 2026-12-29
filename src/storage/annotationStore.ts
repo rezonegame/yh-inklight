@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 obsidian App/Vault/Adapter 的文件读写能力，依赖 storage/types 的 sidecar JSON 合约
- * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、独立进度写入、空白 Markdown 零写入、修订校验、冲突重试、关联删除与写后核对、改名保护、结构校验、增量索引恢复、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
+ * [OUTPUT]: 对外提供 AnnotationStore，负责按来源隔离的批注 sidecar、独立进度写入与按需哈希、空白 Markdown 零写入、修订校验、冲突重试、关联删除与写后核对、改名保护、结构校验、增量索引恢复、缓存与阅读笔记绑定；支持只读诊断、带备份的锚点修复、可选导出目录和同名文件保护
  * [POS]: storage 模块的唯一持久化入口，隔离原始 Markdown 与注释数据，PDF 新增写入前复查选区来源
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -973,10 +973,10 @@ export class AnnotationStore {
     return normalizePath(`${STORE_DIR}/${prefix}--${hashPath(normalizedPath)}.json`);
   }
 
-  private async createEmptyDocument(file: TFile): Promise<FileAnnotationDocument> {
+  private createEmptyDocument(file: TFile): FileAnnotationDocument {
     return {
       filePath: this.normalizeVaultPath(file.path),
-      fileHash: file.extension === "md" ? "" : await this.hashFile(file),
+      fileHash: "",
       lastModified: new Date().toISOString(),
       highlights: [],
       comments: [],
@@ -1055,7 +1055,7 @@ export class AnnotationStore {
     const sidecarPath = this.toSidecarPath(source);
     const adapter = this.app.vault.adapter;
     if (!(await adapter.exists(sidecarPath))) {
-      return { raw: null, disk: await this.createEmptyDocument(file) };
+      return { raw: null, disk: this.createEmptyDocument(file) };
     }
     try {
       const raw = await adapter.read(sidecarPath);

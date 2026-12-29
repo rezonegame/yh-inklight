@@ -3,14 +3,6 @@ export const editorInfoField = StateField.define({ create: () => ({ file: null }
 export class TFile {}
 export class TFolder {}
 
-export class FileView {
-  constructor(leaf) {
-    this.leaf = leaf;
-    this.containerEl = leaf.containerEl;
-    this.app = leaf.app ?? {};
-  }
-}
-
 export class Component {
   cleanups = [];
   register(cleanup) { this.cleanups.push(cleanup); }
@@ -20,6 +12,15 @@ export class Component {
     this.register(() => target.removeEventListener(event, callback, options));
   }
   unload() { for (const cleanup of this.cleanups.splice(0).reverse()) cleanup(); }
+}
+
+export class FileView extends Component {
+  constructor(leaf) {
+    super();
+    this.leaf = leaf;
+    this.containerEl = leaf.containerEl;
+    this.app = leaf.app ?? {};
+  }
 }
 export class MarkdownRenderChild extends Component { constructor(containerEl) { super(); this.containerEl = containerEl; } }
 export class ItemView extends FileView {

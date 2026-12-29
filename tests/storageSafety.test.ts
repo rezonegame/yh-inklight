@@ -98,6 +98,21 @@ test("library lookup skips hashing books without sidecars", async () => {
   assert.equal(vault.adapter.files.has(store.toSidecarPath(vault.source.path)), false);
 });
 
+test("progress-only opens never read a book binary, even on the first write", async () => {
+  for (const ext of ["pdf","epub"]) {
+    const vault = new FakeVault(), file=vault.source;
+    file.path = "big."+ext; file.extension=ext;
+    const store = new AnnotationStore(createApp(vault) as never);
+    await store.initialize();
+    await store.getDocument(file);
+    const common = {percent:0.5,lastRead:timeForTest()};
+    if (ext==="pdf") await store.savePdfProgress(file,{...common,pageNumber:2,totalPages:4});
+    else await store.saveEpubProgress(file,{...common,cfi:"epubcfi(/6/2)",chapter:"A",readingTimeSeconds:20});
+    assert.equal((await store.getFreshDocument(file)).fileHash,"");
+    assert.equal(vault.readBinaryCalls,0);
+  }
+});
+
 test("progress commits preserve 5000 external highlights, extensions, latest timestamp and backups", async () => {
   const { store, file, adapter, sidecar } = await seeded("book.epub");
   const snapshot = JSON.parse(adapter.files.get(sidecar)!);

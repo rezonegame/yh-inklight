@@ -11717,10 +11717,10 @@ ${body}`;
     const prefix = encodedName.slice(0, MAX_COMPACT_SIDECAR_PREFIX_LENGTH).replace(/[._-]+$/g, "") || "annotation";
     return (0, import_obsidian12.normalizePath)(`${STORE_DIR}/${prefix}--${hashPath2(normalizedPath)}.json`);
   }
-  async createEmptyDocument(file) {
+  createEmptyDocument(file) {
     return {
       filePath: this.normalizeVaultPath(file.path),
-      fileHash: file.extension === "md" ? "" : await this.hashFile(file),
+      fileHash: "",
       lastModified: (/* @__PURE__ */ new Date()).toISOString(),
       highlights: [],
       comments: [],
@@ -11790,7 +11790,7 @@ ${body}`;
     const sidecarPath = this.toSidecarPath(source);
     const adapter = this.app.vault.adapter;
     if (!await adapter.exists(sidecarPath)) {
-      return { raw: null, disk: await this.createEmptyDocument(file) };
+      return { raw: null, disk: this.createEmptyDocument(file) };
     }
     try {
       const raw = await adapter.read(sidecarPath);
@@ -13571,6 +13571,34 @@ var EpubPreviews = class {
 // src/epub/EpubReaderView.ts
 var import_obsidian20 = require("obsidian");
 
+// src/epub/EpubProgressManager.ts
+var EpubProgressManager = class {
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.accumulated = 0;
+    this.since = null;
+  }
+  reset(seconds = 0) {
+    this.accumulated = seconds * 1e3;
+    this.since = null;
+  }
+  setActive(active) {
+    const wasActive = this.since !== null;
+    if (active === wasActive) return false;
+    const time = this.now();
+    if (this.since !== null) this.accumulated += Math.max(0, time - this.since);
+    this.since = active ? time : null;
+    return wasActive;
+  }
+  get active() {
+    return this.since !== null;
+  }
+  get seconds() {
+    const running = this.since === null ? 0 : Math.max(0, this.now() - this.since);
+    return Math.floor((this.accumulated + running) / 1e3);
+  }
+};
+
 // src/epub/EpubChapterResolver.ts
 function resolveChapterLabel(entries, spineIndex) {
   if (!Number.isFinite(spineIndex) || entries.length === 0) {
@@ -15198,7 +15226,10 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     this.lastSelectedText = "";
     this.canvasSendBtn = null;
     // ---- 定时器 / 追踪 ----
-    this.readingTimeSeconds = 0;
+    this.clock = new EpubProgressManager();
+    this.bookSession = 0;
+    this.progressFile = null;
+    this.lastSaved = "";
     this.readingTimeFlushTimer = null;
     this.progressSaveTimer = null;
     this.wheelDebounceTimer = null;
@@ -15206,10 +15237,6 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     this.contextMenuDismissTimer = null;
     this.resizeRestoreTimer = null;
     this.resizeObserver = null;
-    this.visibilityHandler = null;
-    this.blurHandler = null;
-    this.focusHandler = null;
-    this.lastFlushTimestamp = 0;
     this.restoreAnchor = "";
     /**
      * 销毁当前浮动上下文菜单。
@@ -15299,6 +15326,9 @@ var EpubReaderView = class extends import_obsidian20.FileView {
       return null;
     }
   }
+  get readingTimeSeconds() {
+    return this.clock.seconds;
+  }
   applyProfileState(profile) {
     this.currentFlowMode = profile.flow;
     this.currentFontSize = profile.fontSize;
@@ -15382,6 +15412,8 @@ var EpubReaderView = class extends import_obsidian20.FileView {
   }
   /** 视图关闭时释放 foliate 资源与定时器 */
   async onClose() {
+    this.bookSession++;
+    await this.finishBook();
     await this.flushProfileSave();
     this.stopReadingTimeTracker();
     this.dismissContextMenu();
@@ -15398,15 +15430,25 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * @param file - 用户打开的 EPUB TFile
    */
   async onLoadFile(file) {
+    const session = ++this.bookSession;
+    await this.finishBook();
     await this.flushProfileSave();
+    if (session !== this.bookSession) return;
     this.destroyRendition();
     try {
       const sourceMtime = file.stat.mtime;
       const arrayBuffer = await this.app.vault.readBinary(file);
-      this.foliateView = await createFoliateView(this.readerContainerEl);
+      if (session !== this.bookSession) return;
+      const view = await createFoliateView(this.readerContainerEl);
+      if (session !== this.bookSession) {
+        view.close?.();
+        return;
+      }
+      this.foliateView = view;
       this.configureFoliateView(this.foliateView);
       this.registerFoliateEvents(this.foliateView);
       await openBookFromBuffer(this.foliateView, arrayBuffer, file.name);
+      if (session !== this.bookSession) return;
       guardPaginatorResize(this.foliateView);
       const renderer = this.foliateView.renderer;
       if (renderer) {
@@ -15421,9 +15463,13 @@ var EpubReaderView = class extends import_obsidian20.FileView {
       this.resizeObserver?.observe(this.readerContainerEl);
       this.applyFoliateAppearance();
       await this.restoreProgress();
+      if (session !== this.bookSession) return;
+      this.progressFile = file;
+      this.updateActivity();
       this.renderToolbar();
       this.renderSidebar();
     } catch (error) {
+      if (session !== this.bookSession) return;
       console.error("yh-inklight: EPUB load failed", error);
       new import_obsidian20.Notice(`\u58A8\u5149 EPUB \u52A0\u8F7D\u5931\u8D25: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -15439,10 +15485,11 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * @param _file - 即将卸载的 TFile（未使用）
    */
   async onUnloadFile(_file2) {
+    if (this.progressFile && _file2 !== this.progressFile) return;
+    const session = ++this.bookSession;
+    await this.finishBook();
     await this.flushProfileSave();
-    await this.flushReadingTime();
-    await this.saveCurrentProgress();
-    this.destroyRendition();
+    if (session === this.bookSession) this.destroyRendition();
   }
   // ================================================================
   // 布局构建
@@ -16032,7 +16079,9 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     if (this.progressSaveTimer !== null) {
       window.clearTimeout(this.progressSaveTimer);
     }
+    const session = this.bookSession;
     this.progressSaveTimer = window.setTimeout(() => {
+      if (this.bookSession !== session || !this.clock.active) return;
       this.progressSaveTimer = null;
       void this.saveCurrentProgress(cfi, percent);
     }, PROGRESS_SAVE_DEBOUNCE_MS);
@@ -16044,9 +16093,9 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * @param percentOverride - 可选的百分比覆盖值
    */
   async saveCurrentProgress(cfiOverride, percentOverride) {
-    if (!this.file) {
-      return;
-    }
+    const file = this.progressFile;
+    if (!file) return;
+    const session = this.bookSession;
     const cfi = cfiOverride ?? this.currentCfi;
     const percent = percentOverride ?? this.currentPercent;
     if (!cfi && percent <= 0) {
@@ -16060,10 +16109,19 @@ var EpubReaderView = class extends import_obsidian20.FileView {
       readingTimeSeconds: this.readingTimeSeconds,
       estimatedRemainingMinutes: this.estimateRemainingMinutes()
     };
-    try {
-      await this.store.saveEpubProgress(this.file, progress);
-    } catch (error) {
-      console.error("yh-inklight: EPUB progress save failed", error);
+    const fingerprint = JSON.stringify([cfi, percent, progress.chapter, progress.readingTimeSeconds]);
+    if (fingerprint === this.lastSaved) return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await this.store.saveEpubProgress(file, progress);
+        if (session === this.bookSession) this.lastSaved = fingerprint;
+        return;
+      } catch (error) {
+        if (attempt || this.progressFile !== file || this.bookSession !== session) {
+          console.error("yh-inklight: EPUB progress save failed", error);
+          return;
+        }
+      }
     }
   }
   /**
@@ -16089,26 +16147,26 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     if (!this.file || !this.foliateView) {
       return;
     }
-    const document2 = await this.store.getDocument(this.file);
-    const progress = document2.epubProgress;
-    if (!progress) {
-      await showFoliateStart(this.foliateView);
-      this.restoreAnnotations();
-      return;
-    }
-    this.readingTimeSeconds = progress.readingTimeSeconds ?? 0;
-    const cfi = normalizeCfi(progress.cfi);
+    const view = this.foliateView;
+    const session = this.bookSession;
+    const progress = (await this.store.getDocument(this.file)).epubProgress;
+    if (session !== this.bookSession) return;
+    this.clock.reset(progress?.readingTimeSeconds ?? 0);
+    const cfi = normalizeCfi(progress?.cfi ?? "");
     if (cfi) {
       try {
-        await this.foliateView.goTo(cfi);
+        await view.goTo(cfi);
+        if (session !== this.bookSession) return;
         this.currentCfi = cfi;
       } catch {
-        await showFoliateStart(this.foliateView);
+        if (session !== this.bookSession) return;
+        await showFoliateStart(view);
       }
     } else {
-      await showFoliateStart(this.foliateView);
+      await showFoliateStart(view);
     }
-    this.currentPercent = normalizePercent(progress.percent);
+    if (session !== this.bookSession) return;
+    if (progress) this.currentPercent = normalizePercent(progress.percent);
     this.updateProgressBar(this.currentPercent);
     this.restoreAnnotations();
   }
@@ -16239,72 +16297,32 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * 注册 visibilitychange/blur/focus 事件监听，启动定期 flush 定时器。
    */
   startReadingTimeTracker() {
-    this.lastFlushTimestamp = Date.now();
+    const doc = this.containerEl.ownerDocument;
+    const win = doc.defaultView ?? window;
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.updateActivity()));
+    this.registerDomEvent(doc, "visibilitychange", () => this.updateActivity());
+    this.registerDomEvent(win, "blur", () => this.updateActivity(false));
+    this.registerDomEvent(win, "focus", () => this.updateActivity());
     this.readingTimeFlushTimer = window.setInterval(() => {
-      void this.flushReadingTime();
+      this.updateActivity();
+      if (this.clock.active) void this.saveCurrentProgress();
     }, READING_TIME_FLUSH_INTERVAL_MS);
-    this.visibilityHandler = () => {
-      if (document.hidden) {
-        void this.flushReadingTime();
-      } else {
-        this.lastFlushTimestamp = Date.now();
-      }
-    };
-    this.blurHandler = () => {
-      void this.flushReadingTime();
-    };
-    this.focusHandler = () => {
-      this.lastFlushTimestamp = Date.now();
-    };
-    document.addEventListener("visibilitychange", this.visibilityHandler);
-    window.addEventListener("blur", this.blurHandler);
-    window.addEventListener("focus", this.focusHandler);
   }
-  /**
-   * 停止阅读时间追踪。
-   * 执行最后一次 flush，移除所有事件监听和定时器。
-   */
+  updateActivity(focused = this.containerEl.ownerDocument.hasFocus()) {
+    const active = !!this.progressFile && this.app.workspace.activeLeaf === this.leaf && !this.containerEl.ownerDocument.hidden && focused;
+    if (this.clock.setActive(active)) void this.saveCurrentProgress();
+  }
+  async finishBook() {
+    if (this.progressSaveTimer !== null) window.clearTimeout(this.progressSaveTimer);
+    this.progressSaveTimer = null;
+    this.clock.setActive(false);
+    if (this.progressFile) await this.saveCurrentProgress();
+    this.progressFile = null;
+    this.lastSaved = "";
+  }
   stopReadingTimeTracker() {
-    if (this.readingTimeFlushTimer !== null) {
-      window.clearInterval(this.readingTimeFlushTimer);
-      this.readingTimeFlushTimer = null;
-    }
-    if (this.visibilityHandler) {
-      document.removeEventListener("visibilitychange", this.visibilityHandler);
-      this.visibilityHandler = null;
-    }
-    if (this.blurHandler) {
-      window.removeEventListener("blur", this.blurHandler);
-      this.blurHandler = null;
-    }
-    if (this.focusHandler) {
-      window.removeEventListener("focus", this.focusHandler);
-      this.focusHandler = null;
-    }
-  }
-  /**
-   * Flush 阅读时间。
-   * 计算自上次 flush 以来的经过时间（仅在页面可见时累计），
-   * 累加到 readingTimeSeconds。
-   */
-  async flushReadingTime() {
-    const now = Date.now();
-    const elapsed = Math.round((now - this.lastFlushTimestamp) / 1e3);
-    this.lastFlushTimestamp = now;
-    if (elapsed > 0 && !document.hidden) {
-      this.readingTimeSeconds += elapsed;
-    }
-  }
-  /**
-   * 获取当前阅读时间快照。
-   *
-   * @returns 包含累计秒数和上次 flush 时间戳的快照
-   */
-  getReadingTimeSnapshot() {
-    return {
-      readingTimeSeconds: this.readingTimeSeconds,
-      lastFlushTimestamp: this.lastFlushTimestamp
-    };
+    if (this.readingTimeFlushTimer !== null) window.clearInterval(this.readingTimeFlushTimer);
+    this.readingTimeFlushTimer = null;
   }
   // ================================================================
   // 外部跳转（供共用 AnnotationSidebarView 的 jumpTo 调用）
@@ -16351,8 +16369,8 @@ var EpubReaderView = class extends import_obsidian20.FileView {
   destroyRendition() {
     this.resizeObserver?.disconnect();
     this.currentCfi = this.currentHref = this.currentChapter = "";
-    this.currentSectionIndex = this.currentPercent = this.readingTimeSeconds = 0;
-    this.lastFlushTimestamp = Date.now();
+    this.currentSectionIndex = this.currentPercent = 0;
+    this.clock.reset();
     if (this.progressFill) this.updateProgressBar(0);
     this.currentLoadedDoc = null;
     this.jumps.length = 0;

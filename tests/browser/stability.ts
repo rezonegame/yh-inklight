@@ -325,7 +325,10 @@ async function engineTests(capture?: (name: string) => Promise<void>) {
   document.body.replaceChildren(root);
   root.style.height = "740px";
   const profile = normalizeEpubReadingProfile({});
-  const reader: any = new EpubReaderView({ containerEl: root } as any, {} as any, DEFAULT_SETTINGS, () => {}, () => {},
+  let attempts = 0;
+  const store = { async saveEpubProgress() { if (++attempts === 1) throw Error("temporary"); } };
+  const workspace = { on: () => () => undefined };
+  const reader: any = new EpubReaderView({ containerEl: root, app:{workspace} } as any, store as any, DEFAULT_SETTINGS, () => {}, () => {},
     () => profile, async () => {}, async () => profile, {} as any, () => {});
   await reader.onOpen();
   try {
@@ -389,7 +392,11 @@ async function engineTests(capture?: (name: string) => Promise<void>) {
     assert(root.querySelectorAll(".yh-epub-search-result").length === 5, "TXT search failed");
     reader.setSidebarOpen(false);
   } finally {
+    reader.progressFile = {path:"fixture.epub"};
+    reader.currentCfi = "epubcfi(/6/2)";
     await reader.onClose();
+    reader.unload();
+    assert(attempts === 2 && !reader.cleanups.length, "final position must retry once and release listeners");
     root.remove();
   }
 }
