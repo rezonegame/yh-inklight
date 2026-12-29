@@ -139,11 +139,16 @@ async function pdfTests() {
   const viewer = document.createElement("div"); viewer.className = "pdf-container";
   Object.assign(viewer.style, { height: "400px", overflow: "auto", position: "relative" });
   host.appendChild(viewer); document.body.appendChild(host);
-  const pages = Array.from({ length: 12 }, (_, index) => {
+  const pages = Array.from({ length: 1000 }, (_, index) => {
     const page = document.createElement("div"); page.dataset.pageNumber = String(index + 1); page.style.height = "600px"; page.textContent = `PDF page ${index + 1}`; viewer.appendChild(page); return page;
   });
   const file = Object.assign(new TFile(), { path: "fixture.pdf", extension: "pdf", name: "fixture.pdf" });
   let context: any = { file, viewerEl: viewer };
+  let measured = 0;
+  for (const page of pages) {
+    const rect = page.getBoundingClientRect.bind(page);
+    page.getBoundingClientRect = () => { measured++; return rect(); };
+  }
   const data: any = annotationDocument(0, file.path);
   data.pdfHighlights = pages.map((_, index) => ({ id: `pdf-${index}`, color: "yellow", anchor: { pageNumber: index + 1, rects: [{ pageNumber: index + 1, left: 0.1, top: 0.2, width: 0.5, height: 0.03 }] } }));
   const component = new Component();
@@ -168,9 +173,12 @@ async function pdfTests() {
   await delay(); assert(reads === idle, "own PDF highlight triggers rendering");
   const text = document.createElement("span"); text.textContent = "text layer ready"; pages[0].appendChild(text);
   await delay(); assert(reads > idle, "PDF page/text mutation no longer renders");
+  measured = 0;
   viewer.scrollTop = 1200;
   await delay();
   assert(host.querySelector('[data-yh-id="pdf-2"]'), "PDF scrolling did not project the new visible page");
+  assert(measured > 0 && measured < 80, "PDF scanned the entire 1000-page document: " + measured);
+  metrics.pdfRects = measured;
   context = { file, viewerEl: host };
   layer.refresh(); await delay(120);
   const nestedIdle = reads;
@@ -184,6 +192,39 @@ async function pdfTests() {
   assert(!host.querySelector(".yh-pdf-layer"), "late PDF render recreated a destroyed overlay");
   component.unload(); host.remove();
   metrics.pdf = { idleReads: idle, initialOverlays, lateRenderDiscarded: true };
+  let enabled = true, current: any = {file, viewer, page:17, total: 30};
+  const written: any[] = [], jumps: number[] = [];
+  const testLayer = new PdfAnnotationLayer({
+    getSettings: () => ({pdfProgressTracking: enabled}),
+    viewerAdapter: { getProgressState: () => current, goToPage: async (p: number) => { jumps.push(p); return true; },
+      getActiveFile: () => current?.file, getLeafDocument: () => document, getContext: () => ({file:current.file, viewerEl:current.viewer}),
+      getViewState: () => ({page:current.page,totalPages:current.total}), pages:()=>pages },
+    saveProgress: async (f:any,p:any) => written.push([f.path,p.pageNumber,p.totalPages]),
+    getProgress: async () => ({pageNumber:17})
+  } as any);
+  const real = window.setTimeout, timers: Function[] = [];
+  try {
+    window.setTimeout = ((fn: Function) => timers.push(fn)) as any;
+    const scroll = () => (testLayer as any).updateCurrentPage();
+    scroll();
+    const restoring = testLayer.restoreProgress();
+    current = {file:{path:"B.pdf"},viewer:host,page:2,total:4};
+    await restoring;
+    for (const fn of timers.splice(0)) await fn();
+    assert(!written.length && !jumps.length, "slow A task crossed into B");
+    scroll();
+    current = {...current,viewer};
+    for (const fn of timers.splice(0)) await fn();
+    assert(!written.length,"same file, different window");
+    current.page = 3; scroll(); enabled=false;
+    for (const fn of timers.splice(0)) await fn();
+    enabled=true; current.total=0; current.page=4; scroll();
+    for (const fn of timers.splice(0)) await fn();
+    assert(!written.length,"tracking disabled or unknown total");
+    current.total=4; scroll();
+    for (const fn of timers.splice(0)) await fn();
+    assert(JSON.stringify(written)===JSON.stringify([["B.pdf",4,4]]),"lost valid page");
+  } finally { window.setTimeout = real; testLayer.destroy(); }
 }
 
 async function mountSidebar(count = 500) {

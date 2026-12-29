@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Obsidian workspace/vault、PDF viewer DOM selection、storage/types 的 PDF 注释模型
  * [OUTPUT]: 对外提供 PdfAnnotationLayer，在 PDF 页面上绘制非侵入式高亮与弹层批注
- * [POS]: PDF 单次选区意图与可见页投影；仅观察当前 viewer，隔离自身 DOM 并拒绝过期异步渲染
+ * [POS]: 按查看器隔离进度、单次选区意图与可见页投影；仅观察当前 viewer，隔离自身 DOM 并拒绝过期异步渲染
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -42,7 +42,10 @@ export class PdfAnnotationLayer {
   private selectionDocument: Document | null = null;
   private submitting = false;
   private currentPage = 0;
-  private totalPages = 0;
+  private progressRevision = 0;
+  private progressViewer: HTMLElement | null = null;
+  private pageIndex = new Map<number, { id: string; color: AnnotationColor; rect: PdfHighlightAnnotation["anchor"]["rects"][number] }[]>();
+  private indexedDocument: FileAnnotationDocument | null = null;
   private progressSaveTimer: number | null = null;
   private sessionFilePath = "";
   private lifecycleHost: HTMLElement | null = null;
@@ -114,6 +117,7 @@ export class PdfAnnotationLayer {
   }
 
   private changeSource(): void {
+    this.cancelProgress();
     this.intent = null;
     const previous = this.selectionDocument;
     this.watchSelectionDocument();
@@ -299,54 +303,68 @@ export class PdfAnnotationLayer {
 
   // ===== PDF 阅读进度（Phase 5 P1） =====
 
-  /** 从 sidecar 恢复上次阅读位置并跳转到对应页面。 */
+  cancelProgress(): void {
+    this.progressRevision++;
+    if (this.progressSaveTimer !== null) window.clearTimeout(this.progressSaveTimer);
+    this.progressSaveTimer = null;
+    this.progressViewer = null;
+    this.sessionFilePath = "";
+    this.currentPage = 0;
+  }
+
+  private progressState() {
+    if (this.disposed || !this.options.getSettings().pdfProgressTracking) return null;
+    const state = this.viewerAdapter.getProgressState();
+    if (!state || state.page < 1 || state.page > state.total || state.viewer.ownerDocument.hidden) return null;
+    return state;
+  }
+
+  private captureProgress() {
+    const state = this.progressState();
+    if (!state) return null;
+    const path = state.file.path;
+    const revision = ++this.progressRevision;
+    const valid = () => {
+      const live = this.progressState();
+      return this.progressRevision === revision && live?.file === state.file && live.file.path === path &&
+        live.viewer === state.viewer && live.pdf === state.pdf && live.total === state.total;
+    };
+    this.sessionFilePath = path;
+    this.progressViewer = state.viewer;
+    return { ...state, valid };
+  }
+
   async restoreProgress(): Promise<void> {
-    const file = this.activePdfFile();
-    if (!file) return;
-    const progress = await this.options.getProgress(file);
-    if (!progress || progress.pageNumber < 1) return;
-    await this.viewerAdapter.goToPage(progress.pageNumber, { flash: true, block: "center" });
-    this.currentPage = progress.pageNumber;
+    const session = this.captureProgress();
+    if (!session) return;
+    const progress = await this.options.getProgress(session.file);
+    if (!progress || !session.valid() || progress.pageNumber < 1 || progress.pageNumber > session.total) return;
+    const moved = await this.viewerAdapter.goToPage(progress.pageNumber, { flash: true, block: "center", valid: session.valid });
+    if (moved && session.valid()) this.currentPage = progress.pageNumber;
   }
 
-  /** 保存当前阅读进度到 sidecar（防抖 2 秒）。 */
-  private debouncedSaveProgress(): void {
-    if (!this.options.getSettings().pdfProgressTracking) {
-      return;
-    }
-    if (this.progressSaveTimer !== null) {
-      window.clearTimeout(this.progressSaveTimer);
-    }
-    this.progressSaveTimer = window.setTimeout(async () => {
-      this.progressSaveTimer = null;
-      const file = this.activePdfFile();
-      if (!file || this.currentPage < 1) return;
-      const allPages = this.pages();
-      await this.options.saveProgress(file, {
-        pageNumber: this.currentPage,
-        totalPages: allPages.length,
-        percent: allPages.length > 0 ? this.currentPage / allPages.length : 0,
-        lastRead: new Date().toISOString(),
-      });
-    }, 2000);
-  }
-
-  /** 在 active-leaf-change 或 scroll 时更新 currentPage 并触发保存。 */
   private updateCurrentPage(): void {
-    const viewer = this.activeViewer();
-    if (!viewer) return;
-    const state = this.viewerAdapter.getViewState();
-    if (!state || state.page < 1) return;
-    this.totalPages = state.totalPages;
-    const closestPage = state.page;
-    if (closestPage !== this.currentPage && closestPage >= 1) {
-      this.currentPage = closestPage;
-      this.debouncedSaveProgress();
-    }
+    const state = this.progressState();
+    if (!state) { this.cancelProgress(); return; }
+    if (state.page === this.currentPage && this.progressViewer === state.viewer && state.file.path === this.sessionFilePath) return;
+    const session = this.captureProgress();
+    if (!session) return;
+    this.currentPage = session.page;
+    if (this.progressSaveTimer !== null) window.clearTimeout(this.progressSaveTimer);
+    this.progressSaveTimer = window.setTimeout(() => {
+      this.progressSaveTimer = null;
+      if (!session.valid() || this.progressState()?.page !== session.page) return;
+      void this.options.saveProgress(session.file, {
+        pageNumber: session.page, totalPages: session.total, percent: session.page / session.total,
+        lastRead: new Date().toISOString(),
+      }).catch(error => console.warn("yh-inklight: PDF progress", error));
+    }, 2000);
   }
 
   destroy(): void {
     this.disposed = true;
+    this.indexedDocument = null;
+    this.pageIndex.clear();
     this.changeSource();
     this.renderRevision++;
     if (this.frame !== null) {
@@ -402,9 +420,9 @@ export class PdfAnnotationLayer {
     }
 
     this.renderHighlights(host, document);
-    // Phase 5 P1：渲染后恢复上次阅读位置；同时更新页数并注册滚动检测
-    this.totalPages = this.pages().length;
-    if (this.sessionFilePath !== (file?.path ?? "")) { this.sessionFilePath = file?.path ?? ""; void this.restoreProgress(); }
+    if (this.sessionFilePath !== file.path || this.progressViewer !== viewer) {
+      void this.restoreProgress().catch(error => console.warn("yh-inklight: PDF restore", error));
+    }
   }
 
   private renderHighlights(host: HTMLElement, document: FileAnnotationDocument): void {
@@ -414,25 +432,37 @@ export class PdfAnnotationLayer {
 
     const hostRect = host.getBoundingClientRect();
     const viewerRect = this.lifecycleHost?.getBoundingClientRect();
-    const pages = new Map(this.pages().map(page => [this.pageNumber(page), page]));
-    const pageRects = new Map<number, DOMRect>();
-    const overlays: Array<{ id: string; color: AnnotationColor; left: number; top: number; width: number; height: number }> = [];
-    const annotations = [...document.pdfHighlights, ...document.pdfComments].filter((item) => !item.orphaned);
-
-    for (const annotation of annotations) {
-      for (const rect of annotation.anchor.rects) {
-        const page = pages.get(rect.pageNumber);
-        if (!page) {
-          continue;
+    if (!viewerRect) return;
+    if (this.indexedDocument !== document) {
+      this.indexedDocument = document;
+      this.pageIndex.clear();
+      for (const item of [...document.pdfHighlights, ...document.pdfComments]) {
+        if (item.orphaned) continue;
+        for (const rect of item.anchor.rects) {
+          const bucket = this.pageIndex.get(rect.pageNumber) ?? [];
+          bucket.push({ id: item.id, color: item.color, rect });
+          this.pageIndex.set(rect.pageNumber, bucket);
         }
-
-        let pageRect = pageRects.get(rect.pageNumber);
-        if (!pageRect) { pageRect = page.getBoundingClientRect(); pageRects.set(rect.pageNumber, pageRect); }
-        if (viewerRect && (pageRect.bottom < viewerRect.top - 200 || pageRect.top > viewerRect.bottom + 200)) continue;
-        overlays.push({ id: annotation.id, color: annotation.color,
-          left: pageRect.left - hostRect.left + rect.left * pageRect.width,
-          top: pageRect.top - hostRect.top + rect.top * pageRect.height,
-          width: rect.width * pageRect.width, height: rect.height * pageRect.height });
+      }
+    }
+    const pages = this.pages();
+    // Native pages are in reading order. Locate the first buffered row and
+    // remeasure only the visible band so zoom/rotation never reuse stale bounds.
+    let lo = 0, hi = pages.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (pages[mid].getBoundingClientRect().bottom < viewerRect.top - 200) lo = mid + 1;
+      else hi = mid;
+    }
+    const overlays: Array<{ id: string; color: AnnotationColor; left: number; top: number; width: number; height: number }> = [];
+    for (let i = lo; i < pages.length; i++) {
+      const page = pages[i];
+      const box = page.getBoundingClientRect();
+      if (box.top > viewerRect.bottom + 200) break;
+      if (box.right < viewerRect.left - 200 || box.left > viewerRect.right + 200 || !box.height) continue;
+      for (const { id, color, rect } of this.pageIndex.get(this.pageNumber(page)) ?? []) {
+        overlays.push({ id, color, left: box.left - hostRect.left + rect.left * box.width,
+          top: box.top - hostRect.top + rect.top * box.height, width: rect.width * box.width, height: rect.height * box.height });
       }
     }
     const signature = JSON.stringify(overlays);
@@ -539,10 +569,6 @@ export class PdfAnnotationLayer {
 
   private pageNumber(page: HTMLElement): number {
     return this.viewerAdapter.pageNumber(page);
-  }
-
-  private activeViewer(): HTMLElement | null {
-    return this.viewerAdapter.getContext()?.viewerEl ?? null;
   }
 
   private activePdfFile(): TFile | null {

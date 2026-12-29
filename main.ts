@@ -302,6 +302,7 @@ export default class OverlayAnnotationsPlugin extends Plugin {
   }
 
   async saveSettings(): Promise<void> {
+    if (!this.settings.pdfProgressTracking) this.pdfLayer?.cancelProgress();
     await this.saveData(this.settings);
     await this.refreshAnnotations();
   }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Obsidian workspace active leaf, built-in PDF viewer DOM/pdf.js internals
- * [OUTPUT]: PdfViewerAdapter for PDF navigation, page lifecycle and strict leaf-local selection ownership
+ * [OUTPUT]: PdfViewerAdapter for PDF navigation, page lifecycle and strict leaf-local selection and progress ownership
  * [POS]: pdf module adapter that isolates fragile Obsidian/PDF.js private APIs from feature code
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -140,6 +140,19 @@ export class PdfViewerAdapter {
     return this.getContext()?.file ?? null;
   }
 
+  getProgressState() {
+    const context = this.getContext();
+    const child = context?.child;
+    const pdf = child?.pdfViewer?.pdfViewer;
+    const view = this.app.workspace.activeLeaf?.view as PdfViewLike | undefined;
+    if (!context || !child || !pdf || view?.file !== context.file || child.file !== context.file ||
+      !context.viewerEl.isConnected || !context.viewRoot.contains(context.viewerEl)) return null;
+    const total = this.validPage(pdf.pagesCount) ?? this.validPage((child.pdfViewer?.pdfDocument as {numPages?:number})?.numPages);
+    const page = this.validPage(pdf._location?.pageNumber) ?? this.validPage(pdf.currentPageNumber);
+    if (!total || !page || page > total) return null;
+    return { file: context.file, viewer: context.viewerEl, pdf, page, total };
+  }
+
   getViewState(): PdfViewState | null {
     const context = this.getContext();
     if (!context) {
@@ -214,7 +227,7 @@ export class PdfViewerAdapter {
     return Math.max(1, this.pages(context).indexOf(page) + 1);
   }
 
-  async goToPage(pageNumber: number, options: { flash?: boolean; block?: ScrollLogicalPosition } = {}): Promise<boolean> {
+  async goToPage(pageNumber: number, options: { flash?: boolean; block?: ScrollLogicalPosition; valid?: () => boolean } = {}): Promise<boolean> {
     const context = this.getContext();
     if (!context || pageNumber < 1) {
       return false;
@@ -239,7 +252,7 @@ export class PdfViewerAdapter {
     }
 
     const page = await this.waitForPage(pageNumber, context);
-    if (!page) {
+    if (!page || options.valid?.() === false) {
       return false;
     }
 

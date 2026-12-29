@@ -9054,6 +9054,17 @@ var PdfViewerAdapter = class {
   getActiveFile() {
     return this.getContext()?.file ?? null;
   }
+  getProgressState() {
+    const context = this.getContext();
+    const child = context?.child;
+    const pdf = child?.pdfViewer?.pdfViewer;
+    const view = this.app.workspace.activeLeaf?.view;
+    if (!context || !child || !pdf || view?.file !== context.file || child.file !== context.file || !context.viewerEl.isConnected || !context.viewRoot.contains(context.viewerEl)) return null;
+    const total = this.validPage(pdf.pagesCount) ?? this.validPage(child.pdfViewer?.pdfDocument?.numPages);
+    const page2 = this.validPage(pdf._location?.pageNumber) ?? this.validPage(pdf.currentPageNumber);
+    if (!total || !page2 || page2 > total) return null;
+    return { file: context.file, viewer: context.viewerEl, pdf, page: page2, total };
+  }
   getViewState() {
     const context = this.getContext();
     if (!context) {
@@ -9127,7 +9138,7 @@ var PdfViewerAdapter = class {
       }
     }
     const page2 = await this.waitForPage(pageNumber, context);
-    if (!page2) {
+    if (!page2 || options.valid?.() === false) {
       return false;
     }
     page2.scrollIntoView({ block: options.block ?? "center" });
@@ -9387,7 +9398,10 @@ var PdfAnnotationLayer = class {
     this.selectionDocument = null;
     this.submitting = false;
     this.currentPage = 0;
-    this.totalPages = 0;
+    this.progressRevision = 0;
+    this.progressViewer = null;
+    this.pageIndex = /* @__PURE__ */ new Map();
+    this.indexedDocument = null;
     this.progressSaveTimer = null;
     this.sessionFilePath = "";
     this.lifecycleHost = null;
@@ -9462,6 +9476,7 @@ var PdfAnnotationLayer = class {
     doc?.addEventListener("selectionchange", this.onSelectionChange);
   }
   changeSource() {
+    this.cancelProgress();
     this.intent = null;
     const previous = this.selectionDocument;
     this.watchSelectionDocument();
@@ -9622,51 +9637,67 @@ var PdfAnnotationLayer = class {
     return 0;
   }
   // ===== PDF 阅读进度（Phase 5 P1） =====
-  /** 从 sidecar 恢复上次阅读位置并跳转到对应页面。 */
-  async restoreProgress() {
-    const file = this.activePdfFile();
-    if (!file) return;
-    const progress = await this.options.getProgress(file);
-    if (!progress || progress.pageNumber < 1) return;
-    await this.viewerAdapter.goToPage(progress.pageNumber, { flash: true, block: "center" });
-    this.currentPage = progress.pageNumber;
+  cancelProgress() {
+    this.progressRevision++;
+    if (this.progressSaveTimer !== null) window.clearTimeout(this.progressSaveTimer);
+    this.progressSaveTimer = null;
+    this.progressViewer = null;
+    this.sessionFilePath = "";
+    this.currentPage = 0;
   }
-  /** 保存当前阅读进度到 sidecar（防抖 2 秒）。 */
-  debouncedSaveProgress() {
-    if (!this.options.getSettings().pdfProgressTracking) {
+  progressState() {
+    if (this.disposed || !this.options.getSettings().pdfProgressTracking) return null;
+    const state = this.viewerAdapter.getProgressState();
+    if (!state || state.page < 1 || state.page > state.total || state.viewer.ownerDocument.hidden) return null;
+    return state;
+  }
+  captureProgress() {
+    const state = this.progressState();
+    if (!state) return null;
+    const path = state.file.path;
+    const revision = ++this.progressRevision;
+    const valid = () => {
+      const live = this.progressState();
+      return this.progressRevision === revision && live?.file === state.file && live.file.path === path && live.viewer === state.viewer && live.pdf === state.pdf && live.total === state.total;
+    };
+    this.sessionFilePath = path;
+    this.progressViewer = state.viewer;
+    return { ...state, valid };
+  }
+  async restoreProgress() {
+    const session = this.captureProgress();
+    if (!session) return;
+    const progress = await this.options.getProgress(session.file);
+    if (!progress || !session.valid() || progress.pageNumber < 1 || progress.pageNumber > session.total) return;
+    const moved = await this.viewerAdapter.goToPage(progress.pageNumber, { flash: true, block: "center", valid: session.valid });
+    if (moved && session.valid()) this.currentPage = progress.pageNumber;
+  }
+  updateCurrentPage() {
+    const state = this.progressState();
+    if (!state) {
+      this.cancelProgress();
       return;
     }
-    if (this.progressSaveTimer !== null) {
-      window.clearTimeout(this.progressSaveTimer);
-    }
-    this.progressSaveTimer = window.setTimeout(async () => {
+    if (state.page === this.currentPage && this.progressViewer === state.viewer && state.file.path === this.sessionFilePath) return;
+    const session = this.captureProgress();
+    if (!session) return;
+    this.currentPage = session.page;
+    if (this.progressSaveTimer !== null) window.clearTimeout(this.progressSaveTimer);
+    this.progressSaveTimer = window.setTimeout(() => {
       this.progressSaveTimer = null;
-      const file = this.activePdfFile();
-      if (!file || this.currentPage < 1) return;
-      const allPages = this.pages();
-      await this.options.saveProgress(file, {
-        pageNumber: this.currentPage,
-        totalPages: allPages.length,
-        percent: allPages.length > 0 ? this.currentPage / allPages.length : 0,
+      if (!session.valid() || this.progressState()?.page !== session.page) return;
+      void this.options.saveProgress(session.file, {
+        pageNumber: session.page,
+        totalPages: session.total,
+        percent: session.page / session.total,
         lastRead: (/* @__PURE__ */ new Date()).toISOString()
-      });
+      }).catch((error) => console.warn("yh-inklight: PDF progress", error));
     }, 2e3);
-  }
-  /** 在 active-leaf-change 或 scroll 时更新 currentPage 并触发保存。 */
-  updateCurrentPage() {
-    const viewer = this.activeViewer();
-    if (!viewer) return;
-    const state = this.viewerAdapter.getViewState();
-    if (!state || state.page < 1) return;
-    this.totalPages = state.totalPages;
-    const closestPage = state.page;
-    if (closestPage !== this.currentPage && closestPage >= 1) {
-      this.currentPage = closestPage;
-      this.debouncedSaveProgress();
-    }
   }
   destroy() {
     this.disposed = true;
+    this.indexedDocument = null;
+    this.pageIndex.clear();
     this.changeSource();
     this.renderRevision++;
     if (this.frame !== null) {
@@ -9706,10 +9737,8 @@ var PdfAnnotationLayer = class {
       this.overlaySignature = "";
     }
     this.renderHighlights(host, document2);
-    this.totalPages = this.pages().length;
-    if (this.sessionFilePath !== (file?.path ?? "")) {
-      this.sessionFilePath = file?.path ?? "";
-      void this.restoreProgress();
+    if (this.sessionFilePath !== file.path || this.progressViewer !== viewer) {
+      void this.restoreProgress().catch((error) => console.warn("yh-inklight: PDF restore", error));
     }
   }
   renderHighlights(host, document2) {
@@ -9718,29 +9747,40 @@ var PdfAnnotationLayer = class {
     }
     const hostRect = host.getBoundingClientRect();
     const viewerRect = this.lifecycleHost?.getBoundingClientRect();
-    const pages = new Map(this.pages().map((page2) => [this.pageNumber(page2), page2]));
-    const pageRects = /* @__PURE__ */ new Map();
+    if (!viewerRect) return;
+    if (this.indexedDocument !== document2) {
+      this.indexedDocument = document2;
+      this.pageIndex.clear();
+      for (const item of [...document2.pdfHighlights, ...document2.pdfComments]) {
+        if (item.orphaned) continue;
+        for (const rect of item.anchor.rects) {
+          const bucket = this.pageIndex.get(rect.pageNumber) ?? [];
+          bucket.push({ id: item.id, color: item.color, rect });
+          this.pageIndex.set(rect.pageNumber, bucket);
+        }
+      }
+    }
+    const pages = this.pages();
+    let lo = 0, hi = pages.length;
+    while (lo < hi) {
+      const mid = lo + hi >>> 1;
+      if (pages[mid].getBoundingClientRect().bottom < viewerRect.top - 200) lo = mid + 1;
+      else hi = mid;
+    }
     const overlays = [];
-    const annotations = [...document2.pdfHighlights, ...document2.pdfComments].filter((item) => !item.orphaned);
-    for (const annotation of annotations) {
-      for (const rect of annotation.anchor.rects) {
-        const page2 = pages.get(rect.pageNumber);
-        if (!page2) {
-          continue;
-        }
-        let pageRect = pageRects.get(rect.pageNumber);
-        if (!pageRect) {
-          pageRect = page2.getBoundingClientRect();
-          pageRects.set(rect.pageNumber, pageRect);
-        }
-        if (viewerRect && (pageRect.bottom < viewerRect.top - 200 || pageRect.top > viewerRect.bottom + 200)) continue;
+    for (let i3 = lo; i3 < pages.length; i3++) {
+      const page2 = pages[i3];
+      const box = page2.getBoundingClientRect();
+      if (box.top > viewerRect.bottom + 200) break;
+      if (box.right < viewerRect.left - 200 || box.left > viewerRect.right + 200 || !box.height) continue;
+      for (const { id, color, rect } of this.pageIndex.get(this.pageNumber(page2)) ?? []) {
         overlays.push({
-          id: annotation.id,
-          color: annotation.color,
-          left: pageRect.left - hostRect.left + rect.left * pageRect.width,
-          top: pageRect.top - hostRect.top + rect.top * pageRect.height,
-          width: rect.width * pageRect.width,
-          height: rect.height * pageRect.height
+          id,
+          color,
+          left: box.left - hostRect.left + rect.left * box.width,
+          top: box.top - hostRect.top + rect.top * box.height,
+          width: rect.width * box.width,
+          height: rect.height * box.height
         });
       }
     }
@@ -9836,9 +9876,6 @@ var PdfAnnotationLayer = class {
   }
   pageNumber(page2) {
     return this.viewerAdapter.pageNumber(page2);
-  }
-  activeViewer() {
-    return this.viewerAdapter.getContext()?.viewerEl ?? null;
   }
   activePdfFile() {
     return this.viewerAdapter.getActiveFile();
@@ -17539,6 +17576,7 @@ var OverlayAnnotationsPlugin = class extends import_obsidian25.Plugin {
     }
   }
   async saveSettings() {
+    if (!this.settings.pdfProgressTracking) this.pdfLayer?.cancelProgress();
     await this.saveData(this.settings);
     await this.refreshAnnotations();
   }
