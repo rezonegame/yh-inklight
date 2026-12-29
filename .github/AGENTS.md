@@ -2,8 +2,8 @@
 > L2 | 父级: /Users/epiphanyxiao/Documents/Playground/obsidian-annotation-plugin/AGENTS.md
 
 成员清单
-workflows/build.yml: GitHub Actions 三平台构建检查流水线，在 main push/PR 上验证 macOS、Windows、Linux 都能产出 main.js。
-workflows/release.yml: GitHub Actions 发布流水线，按语义化版本 tag 构建并上传 Obsidian release assets。
+workflows/build.yml: 仅在面向 main 的 PR 上执行 Ubuntu 验证和产物一致性检查，推送 main 不重复构建。
+workflows/release.yml: GitHub Actions 发布流水线，正式版本 tag 触发一次 Ubuntu 校验和构建，仅交付 main.js、manifest.json、styles.css。
 
 法则: tag 等于 manifest 版本·release 附带 main.js/manifest.json/styles.css
 

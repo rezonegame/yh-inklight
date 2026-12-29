@@ -9,7 +9,8 @@ The plugin is [listed in Obsidian Community plugins](https://obsidian.md/plugins
 - [ ] Update both READMEs, release notes, manifest.json, package.json, package-lock.json and versions.json together.
 - [ ] Run `npm ci`, `npm run verify`, `npm run build` and `git diff --check`. Confirm the committed main.js matches the production build.
 - [ ] Test the production files in an isolated vault before release. Record Markdown, PDF, EPUB, mobile and data safety checks, including anything not tested.
-- [ ] Verify the release commit on main and the three-platform Build Check before pushing the exact annotated version tag (no v prefix).
+- [ ] Verify rollback in a copy of the upgraded vault. Check that the [directory preview](https://docs.obsidian.md/community-directory/manage-entry) completed without blockers for the same commit as main.
+- [ ] Push only the annotated tag matching manifest.json (no v prefix). The tag runs one Ubuntu release job. The optional PR check is separate; a push to main does not need a second build or platform-specific installers.
 
 ## Publish and verify
 
