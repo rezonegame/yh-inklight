@@ -14,6 +14,8 @@
   --yh-border: var(--background-modifier-border);
 }
 
+
+
 .yh-overview button.yh-ov-location {
   flex: 1 1 4em; min-width: 0; display: block; text-align: start; padding: 0; border: none;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2761,4 +2763,21 @@ a.yh-epub-goto-link:hover {
   .yh-selection-toolbar, .yh-epub-context-menu { max-height: 45dvh; overflow-y: auto; }
   .yh-overview .yh-ov-filter-row.is-open { max-height: 30dvh; overflow-y: auto; }
   .yh-overview.is-short .yh-ov-filter-row.is-open { max-height: 58px; box-sizing: border-box; }
+}
+
+@media (pointer: coarse) {
+  :is(.yh-epub-context-menu, .yh-selection-toolbar) {
+    position: fixed;
+    bottom: calc(var(--yh-vbottom, 0px) + env(safe-area-inset-bottom, 0px) + 8px);
+    max-height: var(--yh-vheight, 45dvh);
+    gap: 4px;
+  }
+  :is(.yh-epub-context-menu, .yh-selection-toolbar).yh-dock-top {
+    top: calc(var(--yh-vtop, 0px) + env(safe-area-inset-top, 0px) + 8px) !important;
+    bottom: auto;
+  }
+  .yh-selection-toolbar .yh-toolbar-sep { display: block; height: 0; flex: 0 0 100%; }
+  .yh-epub-context-menu .yh-epub-context-colors { flex: 0 0 100%; gap: 4px; }
+  :is(.yh-selection-toolbar, .yh-epub-context-menu) button { min-width: 44px; min-height: 44px; box-sizing: border-box; }
+  .yh-epub-reader.yh-selecting .yh-epub-progress { visibility: hidden; }
 }

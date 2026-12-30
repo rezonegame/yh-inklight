@@ -282,6 +282,30 @@ async function deletionMenuTests() {
 }
 
 async function sidebarTests() {
+  const { SelectionToolbar } = await import("../../src/editor/selectionToolbar");
+  const toolbar = new SelectionToolbar({onHighlight() {}, onComment() {}, onCopy() {}, onOpenSidebar() {}});
+  try {
+    for (const cls of ["markdown-preview-view", "pdf-container"]) {
+      const el = document.body.createDiv({cls, text:"selected body"});
+      el.style.cssText = "position:fixed;bottom:10px";
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toolbar.showForSelection();
+      const bar = document.querySelector<HTMLElement>(".yh-selection-toolbar.is-visible")!;
+      const colors = bar.querySelectorAll("button[data-yh-color]");
+      assert(colors.length === 6, "missing color choices");
+      if (matchMedia("(pointer: coarse)").matches) {
+        assert(bar.getBoundingClientRect().bottom < range.getBoundingClientRect().top, "selection obscured");
+        assert(colors[5].getBoundingClientRect().bottom <= bar.querySelector(".yh-toolbar-action")!.getBoundingClientRect().top, "actions not separated");
+      }
+      selection.removeAllRanges();
+      toolbar.hide();
+      el.remove();
+    }
+  } finally { toolbar.destroy(); }
   await deletionMenuTests();
   const fixture = await mountSidebar();
   assert(fixture.content.querySelector(".yh-ov-title")?.textContent === "墨光批注", "missing annotation title");
@@ -368,6 +392,17 @@ async function engineTests(capture?: (name: string) => Promise<void>) {
     const { chapters } = await import("../../src/epub/ReaderTools");
     reader.outline = chapters(toc, sections);
     reader.renderToolbar();
+    if (matchMedia("(pointer: coarse)").matches) {
+      for (const y of [10,innerHeight-15]) {
+        reader.showContextMenu(20,y,"example","epubcfi(/6/2)");
+        const menu = document.querySelector<HTMLElement>(".yh-epub-context-menu")!;
+        const bounds = menu.getBoundingClientRect();
+        assert(y < innerHeight/2 ? bounds.top > y : bounds.bottom < y, "selection covered");
+        assert(menu.querySelectorAll(".yh-epub-context-dot").length === 6, "missing colors");
+        reader.dismissContextMenu();
+        assert(!menu.isConnected && !root.classList.contains("yh-selecting"), "selection cleanup");
+      }
+    }
     await view.goTo("one#a");
     await delay(200);
     reader.setSidebarOpen(true);

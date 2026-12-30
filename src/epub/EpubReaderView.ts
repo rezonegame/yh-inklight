@@ -10,6 +10,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
+import { dockSelection } from "../editor/selectionToolbar";
 import { chapters, Chapter, currentChapterIndex, matchingChapters, rememberJump, reviewSection, ReviewSection } from "./ReaderTools";
 import { EpubPreviews } from "./EpubPreviews";
 import { FileView, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
@@ -754,6 +755,7 @@ export class EpubReaderView extends FileView {
 			snapshot.rect.top + snapshot.rect.height,
 			snapshot.text,
 			snapshot.cfiRange,
+			snapshot.rect.top,
 		);
 	}
 
@@ -766,7 +768,9 @@ export class EpubReaderView extends FileView {
 	 * @param text - 选中的文本内容
 	 * @param cfiRange - 选区的 CFI 范围
 	 */
-	private showContextMenu(left: number, top: number, text: string, cfiRange: string): void {
+	private undock?: () => void;
+
+	private showContextMenu(left: number, top: number, text: string, cfiRange: string, selectionTop = top): void {
 		this.dismissContextMenu();
 
 		const menu = document.body.createDiv({ cls: "yh-epub-context-menu" });
@@ -810,6 +814,8 @@ export class EpubReaderView extends FileView {
 		menu.style.top = `${clampedTop}px`;
 
 		this.contextMenuEl = menu;
+		this.undock = dockSelection(menu, () => ({ top: selectionTop, bottom: top }));
+		this.containerEl.addClass("yh-selecting");
 
 		// 点击菜单外部关闭（立即响应，不等 8 秒）
 		this.contextMenuOutsideHandler = (ev: PointerEvent) => {
@@ -844,6 +850,9 @@ export class EpubReaderView extends FileView {
 		}
 
 		if (this.contextMenuEl) {
+			this.undock?.();
+			this.undock = undefined;
+			this.containerEl.removeClass("yh-selecting");
 			this.contextMenuEl.remove();
 			this.contextMenuEl = null;
 		}

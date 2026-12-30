@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 DOM selection、Obsidian setIcon 与命令回调，接收高亮颜色与便签动作
- * [OUTPUT]: 对外提供 SelectionToolbar，在选中文本附近显示非侵入式阅读工具条
+ * [OUTPUT]: 对外提供 SelectionToolbar，按可见视口避让选区，显示非侵入式阅读工具条
  * [POS]: editor 模块的交互入口，保留 PDF 操作来源，避免按钮抢走选区
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -16,7 +16,34 @@ interface SelectionToolbarOptions {
   onOpenSidebar: () => void;
 }
 
+export function dockSelection(menu: HTMLElement, bounds: () => {top: number; bottom: number}): () => void {
+  const win = menu.ownerDocument.defaultView;
+  if (!win?.matchMedia?.("(pointer: coarse)").matches) return () => {};
+  const viewport = win.visualViewport;
+  const place = () => {
+    const top = viewport?.offsetTop ?? 0;
+    const bottom = top + (viewport?.height ?? win.innerHeight);
+    const rect = bounds();
+    const above = rect.top - top;
+    const below = bottom - rect.bottom;
+    menu.style.setProperty("--yh-vtop", top + "px");
+    menu.style.setProperty("--yh-vbottom", Math.max(0, win.innerHeight - bottom) + "px");
+    menu.style.setProperty("--yh-vheight", (bottom - top) * 0.48 + "px");
+    menu.classList.toggle("yh-dock-top", below < menu.offsetHeight + 36 && above > below);
+  };
+  place();
+  viewport?.addEventListener("resize", place);
+  viewport?.addEventListener("scroll", place);
+  win.addEventListener("resize", place);
+  return () => {
+    viewport?.removeEventListener("resize", place);
+    viewport?.removeEventListener("scroll", place);
+    win.removeEventListener("resize", place);
+  };
+}
+
 export class SelectionToolbar {
+  private undock?: () => void;
   private readonly element: HTMLElement;
   private visible = false;
   private repairButton?: HTMLButtonElement;
@@ -40,6 +67,7 @@ export class SelectionToolbar {
   }
 
   destroy(): void {
+    this.undock?.();
     this.element.ownerDocument.removeEventListener("selectionchange", this.update);
     this.element.ownerDocument.removeEventListener("mouseup", this.update);
     this.element.ownerDocument.removeEventListener("mousedown", this.onPress);
@@ -67,11 +95,15 @@ export class SelectionToolbar {
     this.element.style.left = `${Math.max(half, Math.min(window.innerWidth - half, rect.left + rect.width / 2))}px`;
     this.element.style.top = `${Math.max(8, rect.top - 46)}px`;
     this.element.toggleClass("is-visible", true);
+    this.undock?.();
+    this.undock = dockSelection(this.element, () => range.getBoundingClientRect());
     this.visible = true;
   }
 
   hide(): void {
     this.element.toggleClass("is-visible", false);
+    this.undock?.();
+    this.undock = undefined;
     this.visible = false;
   }
 

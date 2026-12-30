@@ -8872,6 +8872,32 @@ var EPUB_COLOR_MAP = {
 var SUPPORTED_BOOK_EXTENSIONS = ["epub", "mobi", "azw3", "fb2", "fbz", "cbz", "txt"];
 
 // src/editor/selectionToolbar.ts
+function dockSelection(menu, bounds) {
+  const win = menu.ownerDocument.defaultView;
+  if (!win?.matchMedia?.("(pointer: coarse)").matches) return () => {
+  };
+  const viewport = win.visualViewport;
+  const place = () => {
+    const top = viewport?.offsetTop ?? 0;
+    const bottom = top + (viewport?.height ?? win.innerHeight);
+    const rect = bounds();
+    const above = rect.top - top;
+    const below = bottom - rect.bottom;
+    menu.style.setProperty("--yh-vtop", top + "px");
+    menu.style.setProperty("--yh-vbottom", Math.max(0, win.innerHeight - bottom) + "px");
+    menu.style.setProperty("--yh-vheight", (bottom - top) * 0.48 + "px");
+    menu.classList.toggle("yh-dock-top", below < menu.offsetHeight + 36 && above > below);
+  };
+  place();
+  viewport?.addEventListener("resize", place);
+  viewport?.addEventListener("scroll", place);
+  win.addEventListener("resize", place);
+  return () => {
+    viewport?.removeEventListener("resize", place);
+    viewport?.removeEventListener("scroll", place);
+    win.removeEventListener("resize", place);
+  };
+}
 var SelectionToolbar = class {
   constructor(options) {
     this.options = options;
@@ -8893,6 +8919,7 @@ var SelectionToolbar = class {
     this.element.ownerDocument.addEventListener("mousedown", this.onPress);
   }
   destroy() {
+    this.undock?.();
     this.element.ownerDocument.removeEventListener("selectionchange", this.update);
     this.element.ownerDocument.removeEventListener("mouseup", this.update);
     this.element.ownerDocument.removeEventListener("mousedown", this.onPress);
@@ -8917,10 +8944,14 @@ var SelectionToolbar = class {
     this.element.style.left = `${Math.max(half, Math.min(window.innerWidth - half, rect.left + rect.width / 2))}px`;
     this.element.style.top = `${Math.max(8, rect.top - 46)}px`;
     this.element.toggleClass("is-visible", true);
+    this.undock?.();
+    this.undock = dockSelection(this.element, () => range.getBoundingClientRect());
     this.visible = true;
   }
   hide() {
     this.element.toggleClass("is-visible", false);
+    this.undock?.();
+    this.undock = void 0;
     this.visible = false;
   }
   isVisible() {
@@ -15940,19 +15971,11 @@ var EpubReaderView = class extends import_obsidian20.FileView {
       snapshot.rect.left,
       snapshot.rect.top + snapshot.rect.height,
       snapshot.text,
-      snapshot.cfiRange
+      snapshot.cfiRange,
+      snapshot.rect.top
     );
   }
-  /**
-   * 在指定位置显示浮动上下文菜单。
-   * 与 Markdown、PDF 共用高亮颜色顺序及批注、复制和总览操作。
-   *
-   * @param left - 菜单左侧像素位置（相对于视口）
-   * @param top - 菜单顶部像素位置（相对于视口）
-   * @param text - 选中的文本内容
-   * @param cfiRange - 选区的 CFI 范围
-   */
-  showContextMenu(left, top, text2, cfiRange) {
+  showContextMenu(left, top, text2, cfiRange, selectionTop = top) {
     this.dismissContextMenu();
     const menu = document.body.createDiv({ cls: "yh-epub-context-menu" });
     menu.toggleClass("yh-epub-eink-context", this.currentEinkMode);
@@ -15996,6 +16019,8 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     menu.style.left = `${clampedLeft}px`;
     menu.style.top = `${clampedTop}px`;
     this.contextMenuEl = menu;
+    this.undock = dockSelection(menu, () => ({ top: selectionTop, bottom: top }));
+    this.containerEl.addClass("yh-selecting");
     this.contextMenuOutsideHandler = (ev) => {
       if (this.contextMenuEl && ev.target instanceof Node && !this.contextMenuEl.contains(ev.target)) {
         this.dismissContextMenu();
@@ -16020,6 +16045,9 @@ var EpubReaderView = class extends import_obsidian20.FileView {
       this.contextMenuOutsideHandler = null;
     }
     if (this.contextMenuEl) {
+      this.undock?.();
+      this.undock = void 0;
+      this.containerEl.removeClass("yh-selecting");
       this.contextMenuEl.remove();
       this.contextMenuEl = null;
     }
