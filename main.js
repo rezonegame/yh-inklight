@@ -12580,7 +12580,8 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     container.addClass("yh-overview");
     container.dataset.sourcePath = file?.path ?? "";
     this.renderHeader(container, file);
-    if (file) container.createDiv({ cls: "yh-ov-source-context", text: file.name, attr: { title: file.path } });
+    container.toggleClass("yh-touch", import_obsidian14.Platform.isMobile);
+    if (file && this.annotationScope === "current") container.createDiv({ cls: "yh-ov-source-context", text: file.name, attr: { title: file.path } });
     if (this.annotationScope === "current" && !file) {
       this.renderControls(container, []);
       container.createDiv({ cls: "yh-empty", text: "\u8BF7\u5148\u6253\u5F00\u5E93\u5185\u7684 Markdown\u3001PDF \u6216\u7535\u5B50\u4E66\u3002" });
@@ -12643,7 +12644,17 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     this.page = Math.min(this.page, Math.max(0, Math.ceil(cards.length / this.pageSize) - 1));
     list.empty();
     for (const card of cards.slice(this.page * this.pageSize, (this.page + 1) * this.pageSize)) this.renderCard(list, card);
-    if (!cards.length) list.createDiv({ cls: "yh-empty", text: "No matching annotations." });
+    if (!cards.length) {
+      const filtered = this.query || this.chapter || this.type !== "all" || this.color !== "all" || this.tag !== ALL_TAGS_FILTER;
+      const empty = list.createDiv({ cls: "yh-empty", text: filtered ? "\u6CA1\u6709\u5339\u914D\u7684\u6279\u6CE8" : "\u6682\u65E0\u6279\u6CE8" });
+      if (filtered) empty.createEl("button", { text: "\u6E05\u7A7A\u7B5B\u9009" }).onclick = () => {
+        this.query = this.chapter = "";
+        this.color = this.type = "all";
+        this.tag = ALL_TAGS_FILTER;
+        this.page = 0;
+        void this.render();
+      };
+    }
     const root = list.parentElement;
     let pager = root.querySelector(".yh-ov-pagination");
     if (!pager) {
@@ -12799,6 +12810,11 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     header.createSpan({ cls: "yh-ov-title", text: "\u58A8\u5149\u6279\u6CE8" });
     const actions = header.createDiv({ cls: "yh-ov-head-actions" });
     if (file && isReadingNoteSource(file)) {
+      const notebook = actions.createEl("button", { cls: "yh-icon-btn", attr: { title: "\u6253\u5F00\u9605\u8BFB\u7B14\u8BB0", "aria-label": "\u6253\u5F00\u9605\u8BFB\u7B14\u8BB0" } });
+      (0, import_obsidian14.setIcon)(notebook, "book-open");
+      notebook.onclick = () => {
+        void this.plugin.openCurrentReadingNote(file);
+      };
       const fileMenu = actions.createEl("button", {
         cls: "yh-icon-btn",
         attr: { type: "button", title: "\u5F53\u524D\u6587\u4EF6", "aria-label": "\u5F53\u524D\u6587\u4EF6\u83DC\u5355" }
@@ -12806,9 +12822,6 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       (0, import_obsidian14.setIcon)(fileMenu, "more-vertical");
       fileMenu.addEventListener("click", (event) => {
         const menu = new import_obsidian14.Menu();
-        menu.addItem((item) => item.setTitle("\u6253\u5F00\u5F53\u524D\u9605\u8BFB\u7B14\u8BB0").setIcon("notebook-pen").onClick(() => {
-          void this.plugin.openCurrentReadingNote(file);
-        }));
         menu.addItem((item) => item.setTitle("\u786E\u8BA4\u5F53\u524D\u9605\u8BFB\u7B14\u8BB0\u7ED1\u5B9A").setIcon("link").onClick(() => {
           void this.plugin.confirmCurrentReadingNoteBinding(file);
         }));
@@ -12992,8 +13005,8 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     card.toggleClass("is-orphaned", !!cardData.orphaned);
     const head = card.createDiv({ cls: "yh-ov-card-head" });
     head.createSpan({ cls: `yh-ov-label yh-label--${cardData.color}`, text: COLOR_LABELS[cardData.color] });
-    head.createSpan({ cls: "yh-ov-meta", text: cardData.mode === "md" ? "Markdown" : cardData.mode === "pdf" ? "PDF" : "EPUB" });
-    head.createSpan({ cls: "yh-ov-dot", text: "\xB7" });
+    const location2 = head.createEl("button", { cls: "yh-ov-location", text: cardData.mode === "epub" ? cardData.chapter?.trim() || "EPUB" : cardData.pageNumber ? "\u7B2C " + cardData.pageNumber + " \u9875" : "Markdown" });
+    location2.disabled = !file;
     if (cardData.orphaned) head.createSpan({ cls: "yh-health-warning", text: "\u5DF2\u5931\u8054" });
     const resolvedTag = this.cardTag(cardData);
     const tag = head.createSpan({ cls: "yh-ov-tag", text: resolvedTag?.name ?? "\u672A\u5206\u7C7B" });
@@ -13018,12 +13031,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         this.addExpandToggle(content, card);
       });
     }
-    const source = card.createDiv({ cls: "yh-ov-source" });
-    source.createSpan({ cls: "yh-ov-file", text: file?.name ?? cardData.sourcePath });
-    source.createSpan({
-      cls: "yh-ov-mode",
-      text: cardData.mode === "epub" ? cardData.chapter ?? "EPUB" : cardData.pageNumber ? `p.${cardData.pageNumber}` : "Markdown"
-    });
+    if (this.annotationScope === "all") card.createDiv({ cls: "yh-ov-source", text: cardData.sourcePath });
     const actions = card.createDiv({ cls: "yh-ov-actions" });
     if (cardData.note) {
       const edit2 = actions.createEl("button", {
@@ -13069,24 +13077,54 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         this.jumpTo(file, cardData.startOffset, cardData.pageNumber, cardData.mode, cardData.cfiRange);
       }
     });
-    const more = actions.createEl("button", {
+    location2.onclick = () => jump.click();
+    if (repair) location2.setText("\u91CD\u65B0\u5B9A\u4F4D");
+    if (!cardData.text) quote.hidden = true;
+    if (file && cardData.text) {
+      quote.tabIndex = 0;
+      quote.setAttribute("role", "button");
+      quote.setAttribute("title", jump.textContent ?? "\u8DF3\u8F6C");
+      let press = null;
+      quote.onpointerdown = (event) => {
+        press = event;
+      };
+      quote.onpointercancel = () => {
+        press = null;
+      };
+      quote.onkeydown = (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          jump.click();
+        }
+      };
+      quote.onclick = (event) => {
+        if (event.target !== quote || quote.ownerDocument.getSelection()?.isCollapsed === false) return;
+        if (event.detail && (!press || event.timeStamp - press.timeStamp > 450 || Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 8)) return;
+        jump.click();
+      };
+    }
+    const more = (import_obsidian14.Platform.isMobile ? head : actions).createEl("button", {
       cls: "yh-ov-btn yh-ov-btn--icon",
       attr: { type: "button", title: "More annotation actions", "aria-label": "More annotation actions" }
     });
     (0, import_obsidian14.setIcon)(more, "ellipsis");
     more.disabled = !file;
+    const show = (position) => {
+      if (file) this.openCardMenu(file, cardData, position, actions, more);
+    };
     more.addEventListener("click", () => {
       if (file) {
         const rect = more.getBoundingClientRect();
-        this.openCardMenu(file, cardData, { x: rect.right, y: rect.bottom });
+        show({ x: rect.right, y: rect.bottom });
       }
     });
     card.addEventListener("contextmenu", (event) => {
       if (!file) {
         return;
       }
+      if (event.target === quote && (import_obsidian14.Platform.isMobile || !quote.ownerDocument.getSelection()?.isCollapsed)) return;
       event.preventDefault();
-      this.openCardMenu(file, cardData, event);
+      show(event);
     });
     const edit = card.createDiv({ cls: "yh-ov-edit hidden" });
     const tagSelect = edit.createEl("select", { cls: "yh-ov-tag-select", attr: { "aria-label": "\u7B14\u8BB0\u6807\u7B7E" } });
@@ -13128,8 +13166,14 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       return (leftOrder < 0 ? Number.MAX_SAFE_INTEGER : leftOrder) - (rightOrder < 0 ? Number.MAX_SAFE_INTEGER : rightOrder) || left.name.localeCompare(right.name);
     });
   }
-  openCardMenu(file, card, position) {
+  openCardMenu(file, card, position, actions, trigger) {
     const menu = new import_obsidian14.Menu();
+    menu.onHide?.(() => trigger.focus({ preventScroll: true }));
+    if (import_obsidian14.Platform.isMobile) {
+      const jump = actions.querySelector('[data-action="jump"]');
+      menu.addItem((item) => item.setTitle(jump?.textContent ?? "\u8DF3\u8F6C").setIcon("locate").onClick(() => jump?.click()));
+      menu.addItem((item) => item.setTitle(card.note ? "\u7F16\u8F91\u7B14\u8BB0" : "\u6DFB\u52A0\u7B14\u8BB0").setIcon("pencil").onClick(() => actions.querySelector('[data-action="add-note"],[data-action="edit-note"]')?.click()));
+    }
     const targetId = card.highlight?.id ?? card.note?.id ?? card.id;
     menu.addItem((item) => {
       item.setTitle("Copy annotation link").setIcon("link").onClick(() => {

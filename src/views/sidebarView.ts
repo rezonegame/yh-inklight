@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Obsidian ItemView、AnnotationStore 数据与插件主类回调
- * [OUTPUT]: 对外提供 AnnotationSidebarView，将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示；编辑与删除保留原始基准，菜单明示删除范围
+ * [OUTPUT]: 对外提供 AnnotationSidebarView，移动端引文回跳；将当前文件或全库 annotation 合并为可筛选、可跳转、可导出的总览卡片，并提供打开/确认阅读笔记入口和导出结果提示；编辑与删除保留原始基准，菜单明示删除范围
  * [POS]: 右侧 Leaf 按来源刷新；来源保持、派生卡片缓存、分页与移动抽屉交互，过期异步查询不可回写
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -224,7 +224,8 @@ export class AnnotationSidebarView extends ItemView {
     (container as HTMLElement).dataset.sourcePath = file?.path ?? "";
 
     this.renderHeader(container, file);
-    if (file) container.createDiv({ cls: "yh-ov-source-context", text: file.name, attr: { title: file.path } });
+    container.toggleClass("yh-touch", Platform.isMobile);
+    if (file && this.annotationScope === "current") container.createDiv({ cls: "yh-ov-source-context", text: file.name, attr: { title: file.path } });
 
     if (this.annotationScope === "current" && !file) {
       this.renderControls(container, []);
@@ -291,7 +292,17 @@ export class AnnotationSidebarView extends ItemView {
     this.page = Math.min(this.page, Math.max(0, Math.ceil(cards.length / this.pageSize) - 1));
     list.empty();
     for (const card of cards.slice(this.page * this.pageSize, (this.page + 1) * this.pageSize)) this.renderCard(list, card);
-    if (!cards.length) list.createDiv({ cls: "yh-empty", text: "No matching annotations." });
+    if (!cards.length) {
+      const filtered = this.query || this.chapter || this.type !== "all" || this.color !== "all" || this.tag !== ALL_TAGS_FILTER;
+      const empty = list.createDiv({ cls: "yh-empty", text: filtered ? "没有匹配的批注" : "暂无批注" });
+      if (filtered) empty.createEl("button", { text: "清空筛选" }).onclick = () => {
+        this.query = this.chapter = "";
+        this.color = this.type = "all";
+        this.tag = ALL_TAGS_FILTER;
+        this.page = 0;
+        void this.render();
+      };
+    }
     const root = list.parentElement!;
     let pager = root.querySelector<HTMLElement>(".yh-ov-pagination");
     if (!pager) { pager = root.createDiv({ cls: "yh-ov-pagination" }); list.after(pager); }
@@ -446,6 +457,9 @@ export class AnnotationSidebarView extends ItemView {
     const actions = header.createDiv({ cls: "yh-ov-head-actions" });
 
     if (file && isReadingNoteSource(file)) {
+      const notebook = actions.createEl("button", { cls: "yh-icon-btn", attr: { title: "打开阅读笔记", "aria-label": "打开阅读笔记" } });
+      setIcon(notebook, "book-open");
+      notebook.onclick = () => { void this.plugin.openCurrentReadingNote(file); };
       const fileMenu = actions.createEl("button", {
         cls: "yh-icon-btn",
         attr: { type: "button", title: "当前文件", "aria-label": "当前文件菜单" },
@@ -453,10 +467,6 @@ export class AnnotationSidebarView extends ItemView {
       setIcon(fileMenu, "more-vertical");
       fileMenu.addEventListener("click", (event) => {
         const menu = new Menu();
-        menu.addItem((item) => item
-          .setTitle("打开当前阅读笔记")
-          .setIcon("notebook-pen")
-          .onClick(() => { void this.plugin.openCurrentReadingNote(file); }));
         menu.addItem((item) => item
           .setTitle("确认当前阅读笔记绑定")
           .setIcon("link")
@@ -655,8 +665,9 @@ export class AnnotationSidebarView extends ItemView {
 
     const head = card.createDiv({ cls: "yh-ov-card-head" });
     head.createSpan({ cls: `yh-ov-label yh-label--${cardData.color}`, text: COLOR_LABELS[cardData.color] });
-    head.createSpan({ cls: "yh-ov-meta", text: cardData.mode === "md" ? "Markdown" : cardData.mode === "pdf" ? "PDF" : "EPUB" });
-    head.createSpan({ cls: "yh-ov-dot", text: "·" });
+    const location = head.createEl("button", { cls: "yh-ov-location", text: cardData.mode === "epub"
+      ? cardData.chapter?.trim() || "EPUB" : cardData.pageNumber ? "第 " + cardData.pageNumber + " 页" : "Markdown" });
+    location.disabled = !file;
     if (cardData.orphaned) head.createSpan({ cls: "yh-health-warning", text: "已失联" });
     const resolvedTag = this.cardTag(cardData);
     const tag = head.createSpan({ cls: "yh-ov-tag", text: resolvedTag?.name ?? "未分类" });
@@ -683,16 +694,7 @@ export class AnnotationSidebarView extends ItemView {
       });
     }
 
-    const source = card.createDiv({ cls: "yh-ov-source" });
-    source.createSpan({ cls: "yh-ov-file", text: file?.name ?? cardData.sourcePath });
-    source.createSpan({
-      cls: "yh-ov-mode",
-      text: cardData.mode === "epub"
-        ? (cardData.chapter ?? "EPUB")
-        : cardData.pageNumber
-          ? `p.${cardData.pageNumber}`
-          : "Markdown",
-    });
+    if (this.annotationScope === "all") card.createDiv({ cls: "yh-ov-source", text: cardData.sourcePath });
 
     const actions = card.createDiv({ cls: "yh-ov-actions" });
     if (cardData.note) {
@@ -741,24 +743,48 @@ export class AnnotationSidebarView extends ItemView {
       }
     });
 
-    const more = actions.createEl("button", {
+    location.onclick = () => jump.click();
+    if (repair) location.setText("重新定位");
+    if (!cardData.text) quote.hidden = true;
+    if (file && cardData.text) {
+      quote.tabIndex = 0;
+      quote.setAttribute("role", "button");
+      quote.setAttribute("title", jump.textContent ?? "跳转");
+      let press: PointerEvent | null = null;
+      quote.onpointerdown = event => { press = event; };
+      quote.onpointercancel = () => { press = null; };
+      quote.onkeydown = event => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); jump.click(); }
+      };
+      quote.onclick = event => {
+        if (event.target !== quote || quote.ownerDocument.getSelection()?.isCollapsed === false) return;
+        if (event.detail && (!press || event.timeStamp - press.timeStamp > 450 ||
+          Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) > 8)) return;
+        jump.click();
+      };
+    }
+    const more = (Platform.isMobile ? head : actions).createEl("button", {
       cls: "yh-ov-btn yh-ov-btn--icon",
       attr: { type: "button", title: "More annotation actions", "aria-label": "More annotation actions" },
     });
     setIcon(more, "ellipsis");
     more.disabled = !file;
+    const show = (position: MouseEvent | {x:number;y:number}) => {
+      if (file) this.openCardMenu(file, cardData, position, actions, more);
+    };
     more.addEventListener("click", () => {
       if (file) {
         const rect = more.getBoundingClientRect();
-        this.openCardMenu(file, cardData, { x: rect.right, y: rect.bottom });
+        show({ x: rect.right, y: rect.bottom });
       }
     });
     card.addEventListener("contextmenu", (event) => {
       if (!file) {
         return;
       }
+      if (event.target === quote && (Platform.isMobile || !quote.ownerDocument.getSelection()?.isCollapsed)) return;
       event.preventDefault();
-      this.openCardMenu(file, cardData, event);
+      show(event);
     });
 
     const edit = card.createDiv({ cls: "yh-ov-edit hidden" });
@@ -804,8 +830,15 @@ export class AnnotationSidebarView extends ItemView {
     });
   }
 
-  private openCardMenu(file: TFile, card: SidebarCard, position: MouseEvent | { x: number; y: number }): void {
+  private openCardMenu(file: TFile, card: SidebarCard, position: MouseEvent | { x: number; y: number }, actions: HTMLElement, trigger: HTMLElement): void {
     const menu = new Menu();
+    menu.onHide?.(() => trigger.focus({ preventScroll: true }));
+    if (Platform.isMobile) {
+      const jump = actions.querySelector<HTMLButtonElement>('[data-action="jump"]');
+      menu.addItem(item => item.setTitle(jump?.textContent ?? "跳转").setIcon("locate").onClick(() => jump?.click()));
+      menu.addItem(item => item.setTitle(card.note ? "编辑笔记" : "添加笔记").setIcon("pencil").onClick(() =>
+        actions.querySelector<HTMLButtonElement>('[data-action="add-note"],[data-action="edit-note"]')?.click()));
+    }
     const targetId = card.highlight?.id ?? card.note?.id ?? card.id;
     menu.addItem((item) => {
       item.setTitle("Copy annotation link").setIcon("link").onClick(() => {

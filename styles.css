@@ -14,6 +14,22 @@
   --yh-border: var(--background-modifier-border);
 }
 
+.yh-overview button.yh-ov-location {
+  flex: 1 1 4em; min-width: 0; display: block; text-align: start; padding: 0; border: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: transparent; box-shadow: none; color: var(--yh-action);
+}
+.yh-overview .yh-ov-quote[role] { cursor: pointer; user-select: text; }
+.yh-overview .yh-ov-source { overflow-wrap: anywhere; }
+.yh-overview .yh-empty button { display: block; margin: 8px auto; }
+.yh-overview.yh-touch :is(.yh-ov-label, .yh-ov-actions) { display: none; }
+.yh-overview.yh-touch .yh-ov-card { padding: 4px 10px 10px; }
+.yh-overview.yh-touch .yh-ov-card-head { margin-bottom: 2px; }
+.yh-overview.yh-touch :is(button, .yh-ov-quote[role], select) { min-height: 44px; min-width: 44px; box-sizing: border-box; }
+.yh-overview.yh-touch .yh-ov-tag { max-width: 42%; overflow-wrap: anywhere; }
+.yh-overview.yh-touch .yh-ov-time { font-size: 11px; }
+.yh-overview.yh-touch .yh-ov-content > :is(p:first-child,p:last-child) { margin-block: 2px; }
+
 /* ===== Overlay highlights ===== */
 .yh-highlight,
 .yh-reading-highlight {
