@@ -4,7 +4,7 @@ Read and annotate Markdown, PDF, and EPUB in Obsidian. Highlights, notes, tags, 
 
 Requires **Obsidian 1.7.2 or later**. [中文说明](README.zh-CN.md).
 
-**0.24.26**: Recover missing annotation indexes, keep ambiguous highlights attached to their original quotes for repair, and reduce background work in large libraries.
+**0.25.4**: Tap a quote to return to the source, use bottom navigation in narrow EPUB panes, and inspect library paths without opening books.
 
 Use the highlighter and books icons in the left ribbon to open annotations and the reading library.
 
@@ -61,6 +61,13 @@ npm run build
 Optional browser/performance regression instructions are in [tests/browser/README.md](tests/browser/README.md). They use synthetic documents and test API shims, not a real vault or a mobile-device certification.
 
 ## Release notes
+
+### 0.25.4
+
+- Sidebar and reading notes now prioritize explicit links and match legacy quotes only at unique, precise locations. Ambiguous items can appear separately. Multiple comments remain searchable and exportable.
+- On mobile, tap a quote or location to jump. More actions includes editing. Touch selection controls can dock above the text. In a narrow EPUB pane, find scrolling and pagination under Aa.
+- In the library, use the information icon for full paths and dates. Visible ebook rows can use locally cached covers. No new network access or sidecar migration.
+- Update via Community plugins. Minimum Obsidian 1.7.2. Mobile layout checks use simulation, not device certification.
 
 ### 0.24.26
 
