@@ -32,7 +32,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => Boolean(window.stability));
   await page.exposeFunction("captureUI", async name => {
-    if (!["u1-toc", "u1-search", "u1-list", "u1-grid"].includes(name)) throw new Error("Unexpected fixture");
+    if (!["narrow-reader", "u1-toc", "u1-search", "u1-list", "u1-grid"].includes(name)) throw new Error("Unexpected fixture");
     await page.screenshot({ path: path.join(output, name + ".png"), clip: { x: 0, y: 0, width: name === "u1-grid" || name === "u1-list" ? 390 : 900, height: 740 } });
   });
   report.suites = await page.evaluate(() => window.stability.run(window.captureUI));

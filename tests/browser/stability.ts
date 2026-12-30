@@ -435,6 +435,12 @@ async function engineTests(capture?: (name: string) => Promise<void>) {
     await view.goTo(0);
     root.style.width = "390px";
     reader.openSidebarTab("search");
+    const visible = (selector:string) => [...root.querySelectorAll<HTMLElement>(selector)].filter(el => el.offsetWidth);
+    assert(visible(".yh-epub-progress button").length === 2 && !visible(".yh-wide-action").length, "duplicate narrow navigation");
+    root.querySelector<HTMLButtonElement>('.yh-epub-toolbar [aria-label="目录"]')!.click();
+    assert(reader.activeSidebarTab === "toc", "directory did not replace search");
+    reader.openSidebarTab("search");
+    await capture?.("narrow-reader");
     const query = root.querySelector<HTMLInputElement>(".yh-epub-search-input")!;
     query.value = "示例";
     query.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));

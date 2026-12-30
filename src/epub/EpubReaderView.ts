@@ -4,7 +4,7 @@
  *          EpubFoliateLoader 的引擎加载与 EpubStylesheetInliner 的安全过滤、
  *          EpubThemeManager 的主题颜色解析、设备独立排版 profile 服务与本机封面缓存
  * [OUTPUT]: 对外提供 EpubReaderView，将 foliate-js 渲染引擎嵌入 Obsidian leaf，
- *          承载工具栏、分层目录、搜索、预览与会话返回、阅读区（iframe）、进度条、
+ *          承载分宽度导航、选区避让、分层目录、搜索、预览与会话返回、阅读区（iframe）、进度条、
  *          选区上下文菜单、标注 CRUD、进度持久化、前台会话计时及开书后异步封面缓存；搜索、选区、布局和 iframe 导航由专用控制器承载
  * [POS]: epub 模块的唯一视图入口，由插件主类通过 registerView 注册；SVG 高亮通过导出的 shadow parts 使用外部 CSS
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
@@ -494,6 +494,15 @@ export class EpubReaderView extends FileView {
 		const progress = this.containerEl.createDiv({ cls: "yh-epub-progress" });
 		this.progressFill = progress.createDiv({ cls: "yh-epub-progress-bar" }).createDiv({ cls: "yh-epub-progress-fill" });
 		this.progressText = progress.createDiv({ cls: "yh-epub-progress-text" });
+		for (const prev of [true, false]) {
+			const title = prev ? "上一页" : "下一页";
+			const button = progress.createEl("button", {
+				cls: "yh-epub-toolbar-btn", attr: { type: "button", title, "aria-label": title },
+			});
+			setIcon(button, prev ? "chevron-left" : "chevron-right");
+			button.onclick = () => prev ? this.prevPage() : this.nextPage();
+			if (prev) progress.prepend(button);
+		}
 
 		this.navigationController.attachContainer(this.readerContainerEl);
 	}
@@ -510,7 +519,7 @@ export class EpubReaderView extends FileView {
 
 		const toggleBtn = this.toolbarEl.createEl("button", {
 			cls: "yh-epub-toolbar-btn",
-			attr: { type: "button", title: "切换侧边栏", "aria-label": "切换侧边栏" },
+			attr: { type: "button", title: "目录", "aria-label": "目录" },
 		});
 		setIcon(toggleBtn, "menu");
 		const back = this.backButton = this.toolbarEl.createEl("button", {
@@ -524,13 +533,14 @@ export class EpubReaderView extends FileView {
 		this.toolbarEl.createDiv({
 			cls: "yh-epub-toolbar-title",
 			text: this.file?.basename ?? "",
+			attr: { title: this.file?.basename ?? "" },
 		});
 
 		const settingsBtn = this.toolbarEl.createEl("button", {
 			cls: "yh-epub-toolbar-btn",
 			attr: { type: "button", title: "阅读排版设置", "aria-label": "阅读排版设置" },
 		});
-		setIcon(settingsBtn, "settings");
+		settingsBtn.setText("Aa");
 		settingsBtn.addEventListener("click", () => this.openReadingSettings());
 
 		// 搜索按钮打开侧栏搜索标签，搜索输入框不再挂在工具栏中。
@@ -539,24 +549,25 @@ export class EpubReaderView extends FileView {
 			attr: { type: "button", title: "搜索全文", "aria-label": "搜索全文" },
 		});
 		setIcon(searchBtn, "search");
+		this.toolbarEl.append(settingsBtn);
 		searchBtn.addEventListener("click", () => this.openSidebarTab("search"));
 
 		const flowBtn = this.toolbarEl.createEl("button", {
-			cls: "yh-epub-toolbar-btn",
+			cls: "yh-epub-toolbar-btn yh-wide-action",
 			attr: { type: "button", "aria-label": "切换阅读流", title: this.currentFlowMode === "paginated" ? "切换为滚动" : "切换为分页" },
 		});
 		setIcon(flowBtn, this.currentFlowMode === "paginated" ? "align-justify" : "columns");
 		flowBtn.addEventListener("click", () => this.toggleFlowMode());
 
 		const prevBtn = this.toolbarEl.createEl("button", {
-			cls: "yh-epub-toolbar-btn",
+			cls: "yh-epub-toolbar-btn yh-wide-action",
 			attr: { type: "button", title: "上一页", "aria-label": "上一页" },
 		});
 		setIcon(prevBtn, "chevron-left");
 		prevBtn.addEventListener("click", () => this.prevPage());
 
 		const nextBtn = this.toolbarEl.createEl("button", {
-			cls: "yh-epub-toolbar-btn",
+			cls: "yh-epub-toolbar-btn yh-wide-action",
 			attr: { type: "button", title: "下一页", "aria-label": "下一页" },
 		});
 		setIcon(nextBtn, "chevron-right");
@@ -571,7 +582,8 @@ export class EpubReaderView extends FileView {
 	 * 切换侧边栏显示/隐藏。
 	 */
 	private toggleSidebar(): void {
-		this.setSidebarOpen(!this.sidebarOpen);
+		if (this.sidebarOpen && this.activeSidebarTab === "toc") this.setSidebarOpen(false);
+		else this.openSidebarTab("toc");
 	}
 
 	private setSidebarOpen(open: boolean): void {

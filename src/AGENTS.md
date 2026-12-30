@@ -25,7 +25,7 @@ views/annotationPopover.ts: 窄屏与阅读模式弹层，点击高亮后展示 
 views/sidebarView.ts: 来源保持与派生卡片缓存的批注总览；每页 40 条，删除菜单明示范围，标签入口常显，支持搜索/排序/导出和移动抽屉状态保持。
 settings/settingsTab.ts: 插件设置页，管理默认颜色、统一标签、EPUB 阅读排版 profile、作者和迁移策略。
 epub/EpubProgressManager.ts: 单书前台阅读计时，保留暂停前不足一秒的累计值。
-epub/EpubReaderView.ts: EPUB FileView 生命周期、目录/搜索覆盖面板、进度、批注业务、尺寸变化恢复、电子墨水作用域与控制器装配；正常开书后异步缓存封面，SVG 高亮通过导出的 shadow parts 使用外部 CSS。
+epub/EpubReaderView.ts: 窄屏底部翻页及选区避让，EPUB FileView 生命周期、目录/搜索覆盖面板、进度、批注业务、尺寸变化恢复、电子墨水作用域与控制器装配；正常开书后异步缓存封面，SVG 高亮通过导出的 shadow parts 使用外部 CSS。
 epub/EpubSearch.ts: EPUB 侧栏唯一搜索入口、结果标准化、过期查询保护与搜索监听清理。
 epub/EpubSelectionController.ts: foliate iframe 选区监听、CFI/坐标转换和事件释放。
 epub/EpubNavigationController.ts: 正文容器与 iframe 的方向键、分页滚轮和限幅连续滚动、章节边界接续、编辑控件保护及事件释放。

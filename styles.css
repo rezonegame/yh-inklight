@@ -2781,3 +2781,16 @@ a.yh-epub-goto-link:hover {
   :is(.yh-selection-toolbar, .yh-epub-context-menu) button { min-width: 44px; min-height: 44px; box-sizing: border-box; }
   .yh-epub-reader.yh-selecting .yh-epub-progress { visibility: hidden; }
 }
+
+.yh-epub-reader { container-name: yh-reader; container-type: inline-size; }
+.yh-epub-reader .yh-epub-toolbar-btn[hidden],
+.yh-epub-reader .yh-epub-progress .yh-epub-toolbar-btn { display: none; }
+.yh-epub-reader .yh-epub-toc-item.is-current { border-inline-start: 3px solid currentColor; }
+@container yh-reader (max-width: 720px) {
+  .yh-epub-reader .yh-epub-toolbar { flex-wrap: nowrap; padding-inline: 6px; gap: 2px; }
+  .yh-epub-reader .yh-epub-toolbar .yh-wide-action { display: none; }
+  .yh-epub-reader .yh-epub-toolbar-btn { min-width: 44px; height: 44px; padding-inline: 4px; }
+  .yh-epub-reader .yh-epub-progress .yh-epub-toolbar-btn { display: inline-flex; }
+  .yh-epub-reader .yh-epub-progress { padding-inline: 6px; gap: 4px; }
+  .yh-epub-reader .yh-epub-progress-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+}

@@ -15744,6 +15744,16 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     const progress = this.containerEl.createDiv({ cls: "yh-epub-progress" });
     this.progressFill = progress.createDiv({ cls: "yh-epub-progress-bar" }).createDiv({ cls: "yh-epub-progress-fill" });
     this.progressText = progress.createDiv({ cls: "yh-epub-progress-text" });
+    for (const prev of [true, false]) {
+      const title = prev ? "\u4E0A\u4E00\u9875" : "\u4E0B\u4E00\u9875";
+      const button = progress.createEl("button", {
+        cls: "yh-epub-toolbar-btn",
+        attr: { type: "button", title, "aria-label": title }
+      });
+      (0, import_obsidian20.setIcon)(button, prev ? "chevron-left" : "chevron-right");
+      button.onclick = () => prev ? this.prevPage() : this.nextPage();
+      if (prev) progress.prepend(button);
+    }
     this.navigationController.attachContainer(this.readerContainerEl);
   }
   // ================================================================
@@ -15756,7 +15766,7 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     this.toolbarEl.empty();
     const toggleBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
-      attr: { type: "button", title: "\u5207\u6362\u4FA7\u8FB9\u680F", "aria-label": "\u5207\u6362\u4FA7\u8FB9\u680F" }
+      attr: { type: "button", title: "\u76EE\u5F55", "aria-label": "\u76EE\u5F55" }
     });
     (0, import_obsidian20.setIcon)(toggleBtn, "menu");
     const back = this.backButton = this.toolbarEl.createEl("button", {
@@ -15769,34 +15779,36 @@ var EpubReaderView = class extends import_obsidian20.FileView {
     toggleBtn.addEventListener("click", () => this.toggleSidebar());
     this.toolbarEl.createDiv({
       cls: "yh-epub-toolbar-title",
-      text: this.file?.basename ?? ""
+      text: this.file?.basename ?? "",
+      attr: { title: this.file?.basename ?? "" }
     });
     const settingsBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", title: "\u9605\u8BFB\u6392\u7248\u8BBE\u7F6E", "aria-label": "\u9605\u8BFB\u6392\u7248\u8BBE\u7F6E" }
     });
-    (0, import_obsidian20.setIcon)(settingsBtn, "settings");
+    settingsBtn.setText("Aa");
     settingsBtn.addEventListener("click", () => this.openReadingSettings());
     const searchBtn = this.toolbarEl.createEl("button", {
       cls: "yh-epub-toolbar-btn",
       attr: { type: "button", title: "\u641C\u7D22\u5168\u6587", "aria-label": "\u641C\u7D22\u5168\u6587" }
     });
     (0, import_obsidian20.setIcon)(searchBtn, "search");
+    this.toolbarEl.append(settingsBtn);
     searchBtn.addEventListener("click", () => this.openSidebarTab("search"));
     const flowBtn = this.toolbarEl.createEl("button", {
-      cls: "yh-epub-toolbar-btn",
+      cls: "yh-epub-toolbar-btn yh-wide-action",
       attr: { type: "button", "aria-label": "\u5207\u6362\u9605\u8BFB\u6D41", title: this.currentFlowMode === "paginated" ? "\u5207\u6362\u4E3A\u6EDA\u52A8" : "\u5207\u6362\u4E3A\u5206\u9875" }
     });
     (0, import_obsidian20.setIcon)(flowBtn, this.currentFlowMode === "paginated" ? "align-justify" : "columns");
     flowBtn.addEventListener("click", () => this.toggleFlowMode());
     const prevBtn = this.toolbarEl.createEl("button", {
-      cls: "yh-epub-toolbar-btn",
+      cls: "yh-epub-toolbar-btn yh-wide-action",
       attr: { type: "button", title: "\u4E0A\u4E00\u9875", "aria-label": "\u4E0A\u4E00\u9875" }
     });
     (0, import_obsidian20.setIcon)(prevBtn, "chevron-left");
     prevBtn.addEventListener("click", () => this.prevPage());
     const nextBtn = this.toolbarEl.createEl("button", {
-      cls: "yh-epub-toolbar-btn",
+      cls: "yh-epub-toolbar-btn yh-wide-action",
       attr: { type: "button", title: "\u4E0B\u4E00\u9875", "aria-label": "\u4E0B\u4E00\u9875" }
     });
     (0, import_obsidian20.setIcon)(nextBtn, "chevron-right");
@@ -15809,7 +15821,8 @@ var EpubReaderView = class extends import_obsidian20.FileView {
    * 切换侧边栏显示/隐藏。
    */
   toggleSidebar() {
-    this.setSidebarOpen(!this.sidebarOpen);
+    if (this.sidebarOpen && this.activeSidebarTab === "toc") this.setSidebarOpen(false);
+    else this.openSidebarTab("toc");
   }
   setSidebarOpen(open) {
     this.sidebarOpen = open;
