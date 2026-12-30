@@ -1,3 +1,5 @@
+import { renderReadingNoteProjection } from "../src/readingNotes/readingNoteProjection";
+import { associate, conflictingIds } from "../src/storage/annotationRelations";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TFile } from "obsidian";
@@ -52,4 +54,43 @@ test("PDF mutation filtering excludes own overlays but not page/text/style updat
   assert.equal(isPdfOverlayMutation(mutation(page, [page])), false);
   assert.equal(isPdfOverlayMutation(mutation(page, [own, page])), false);
   assert.equal(isPdfOverlayMutation(mutation(page)), false);
+});
+
+test("P4: mixed and reversed pairs retain every comment without quadratic scans", () => {
+  const {view} = setup();
+  for (const count of [100,1000,5000]) for (const percent of [0,50,100]) {
+    const pdfHighlights = Array.from({length:count},(_,i)=>({
+      id:"h"+i, createdAt:"2026", color:"yellow", anchor:{pageNumber:1,selectedText:"same",rects:[],
+        textRange:{beginIndex:i,beginOffset:0,endIndex:i,endOffset:4}}
+    }));
+    const pdfComments = pdfHighlights.map((h,i)=>({...h,id:"c"+i,content:"note "+i,
+      highlightId:i%100 < percent ? h.id : undefined})).reverse();
+    const doc:any = {filePath:"test.pdf", highlights:[],comments:[],pdfHighlights,pdfComments,epubHighlights:[],epubComments:[]};
+    const memory = process.memoryUsage().heapUsed;
+    const start = performance.now();
+    const map = associate(pdfHighlights,pdfComments,conflictingIds(doc));
+    const table = performance.now()-start;
+    const samples = Array.from({length:9},()=>{
+      const before = performance.now();
+      const cards = view.buildCards(doc);
+      const ms = performance.now()-before;
+      assert.equal(cards.length,count);
+      for (const card of cards) assert.equal(card.note,map.primary.get(card.id));
+      return ms;
+    }).sort((a,b)=>a-b);
+    const t = performance.now();
+    const output = renderReadingNoteProjection(doc,[]);
+    const projection = performance.now()-t;
+    assert.equal(output,renderReadingNoteProjection({...doc,pdfComments:[...pdfComments].reverse()},[]));
+    assert.equal(output.match(/批注：note /g)?.length,count);
+    console.log("bench P4",count,percent,table,samples[4],projection,process.memoryUsage().heapUsed-memory);
+    if (count===5000 && percent===100 && process.env.INKLIGHT_BENCH) assert.ok(samples[4] <= 25);
+  }
+  let visits = 0;
+  const repeated = Array.from({length:5000},(_,i)=>({id:String(i),createdAt:"",get anchor(){
+    visits++;
+    return {cfiRange:"epubcfi(/6/2)",selectedText:"duplicate"};
+  }}));
+  assert.equal(associate(repeated,repeated.map(x=>({...x,id:"c"+x.id})),new Set()).primary.size,0);
+  assert.ok(visits<=15000);
 });
