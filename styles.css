@@ -2794,3 +2794,32 @@ a.yh-epub-goto-link:hover {
   .yh-epub-reader .yh-epub-progress { padding-inline: 6px; gap: 4px; }
   .yh-epub-reader .yh-epub-progress-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 }
+
+.yh-epub-bookshelf-view { padding-inline: 16px; }
+.bookshelf-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 12px; }
+.bookshelf-top .bookshelf-heading { margin: 0; }
+.yh-epub-bookshelf-view .bookshelf-filters { grid-template-columns: repeat(2, minmax(0, 1fr)) 44px; }
+.bookshelf-advanced:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.bookshelf-list.bookshelf-grid { gap: 16px; grid-template-columns: repeat(auto-fill,minmax(min(100%,max(148px,9em)),1fr)); }
+.yh-epub-bookshelf-view :is(.bookshelf-info,.bookshelf-refine) {
+  padding: 0; width: 44px; height: 44px; flex: none; border: none; color: var(--text-muted);
+  background: var(--background-primary); box-shadow: none;
+}
+.bookshelf-refine[aria-expanded="true"] { color: var(--yh-action); }
+.bookshelf-item { position: relative; }
+.bookshelf-title:focus-visible { outline: 2px solid var(--yh-action); }
+.bookshelf-grid .bookshelf-info { position: absolute; top: 8px; right: 8px; border-radius: 4px; }
+.bookshelf-file-icon { width: 42px; height: 56px; display: grid; place-items: center; position: relative; }
+.bookshelf-file-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.bookshelf-file-icon.has-image svg { visibility: hidden; }
+.bookshelf-list:not(.bookshelf-grid) .bookshelf-title {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere;
+}
+.yh-epub-bookshelf-view .bookshelf-item.is-expanded :is(.bookshelf-path, .bookshelf-title),
+.yh-epub-bookshelf-view .bookshelf-meta { display: block; white-space: normal; overflow-wrap: anywhere; }
+@container (max-width: 285px) {
+  .bookshelf-file-icon { width: 22px; height: 44px; }
+  .bookshelf-file-icon img { display: none; }
+  .bookshelf-file-icon.has-image svg { visibility: visible; }
+  .bookshelf-list:not(.bookshelf-grid) .bookshelf-item { padding-inline: 2px; gap: 6px; }
+}

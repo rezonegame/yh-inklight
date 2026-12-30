@@ -1,4 +1,4 @@
-/** Unified ebook/PDF library with incremental progress summaries. Keep the view ID so saved Obsidian layouts survive. */
+/** Unified ebook/PDF library with visible cached thumbnails and incremental progress summaries. Keep the view ID so saved Obsidian layouts survive. */
 import { ItemView, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import { AnnotationStore } from "../storage/annotationStore";
 import { EpubReadingProfile, SUPPORTED_BOOK_EXTENSIONS } from "../storage/types";
@@ -13,6 +13,7 @@ export const EPUB_BOOKSHELF_VIEW_TYPE = "inklight-epub-bookshelf";
 export class ReadingLibraryView extends ItemView {
   private renderTimer: number | null = null;
   private searchTimer?: number;
+  private thumbnails?: IntersectionObserver;
   private observer?: IntersectionObserver;
   private generation = 0;
   private readonly pending = new Set<TFile>();
@@ -91,6 +92,7 @@ export class ReadingLibraryView extends ItemView {
     if (this.updateTimer !== null) window.clearTimeout(this.updateTimer);
     this.updateTimer = null;
     this.observer?.disconnect();
+    this.thumbnails?.disconnect();
     window.clearTimeout(this.searchTimer);
     this.coverGeneration++;
     this.releaseObjectUrls();
@@ -165,7 +167,8 @@ export class ReadingLibraryView extends ItemView {
     const container = this.contentEl;
     container.empty();
     container.addClass("yh-epub-bookshelf-view");
-    const heading = container.createEl("h4", { cls: "bookshelf-heading", text: "阅读资料库" });
+    const top = container.createDiv({ cls: "bookshelf-top" });
+    const heading = top.createEl("h4", { cls: "bookshelf-heading", text: "阅读资料库" });
     this.countEl = heading.createSpan({ cls: "bookshelf-count" });
     const controls = container.createDiv({ cls: "bookshelf-controls" });
     const search = controls.createEl("input", {
@@ -182,14 +185,21 @@ export class ReadingLibraryView extends ItemView {
       ["all", "全部"], ["recent", "最近"], ["unstarted", "未开始"],
       ["reading", "在读"], ["finished", "已读"], ["untracked", "未记录"],
     ], (value) => { this.query.status = value as ReadingLibraryQuery["status"]; this.renderResults(); });
-    this.formatSelect = this.createSelect(filters, "格式", [["all", "全部格式"]],
+    const advanced = controls.createDiv({ cls: "bookshelf-advanced" });
+    advanced.hidden = true;
+    this.formatSelect = this.createSelect(advanced, "格式", [["all", "全部格式"]],
       (value) => { this.query.format = value; this.renderResults(); });
-    this.parentSelect = this.createSelect(filters, "父目录", [["", "全部目录"]],
+    this.parentSelect = this.createSelect(advanced, "父目录", [["", "全部目录"]],
       (value) => { this.query.parentPath = value === "" ? null : decodeURIComponent(value.slice(2)); this.renderResults(); });
-    const viewBar = container.createDiv({ cls: "bookshelf-view-bar" });
-    this.createSelect(viewBar, "排序", [["recent", "最近阅读"], ["title", "标题"], ["progress", "进度"]],
+    this.createSelect(filters, "排序", [["recent", "最近阅读"], ["title", "标题"], ["progress", "进度"]],
       (value) => { this.query.sort = value as ReadingLibraryQuery["sort"]; this.renderResults(); });
-    const viewSwitch = viewBar.createDiv({ cls: "bookshelf-view-switch", attr: { role: "group", "aria-label": "资料库视图" } });
+    const toggle = filters.createEl("button", { cls: "bookshelf-refine", attr: { "aria-label": "格式与目录", title: "格式与目录", "aria-expanded": "false" } });
+    setIcon(toggle, "list-filter");
+    toggle.onclick = () => {
+      advanced.hidden = !advanced.hidden;
+      toggle.setAttribute("aria-expanded", String(!advanced.hidden));
+    };
+    const viewSwitch = top.createDiv({ cls: "bookshelf-view-switch", attr: { role: "group", "aria-label": "资料库视图" } });
     this.listButton = this.createViewButton(viewSwitch, "list", "列表视图", "list");
     this.gridButton = this.createViewButton(viewSwitch, "grid", "封面网格", "layout-grid");
     this.updateViewButtons();
@@ -247,6 +257,7 @@ export class ReadingLibraryView extends ItemView {
   private renderResults(): void {
     window.clearTimeout(this.searchTimer);
     this.observer?.disconnect();
+    this.thumbnails?.disconnect();
     const coverGeneration = ++this.coverGeneration;
     this.releaseObjectUrls();
     const selected = queryReadingLibrary(this.entries.map(({ item }) => item), this.query);
@@ -260,6 +271,20 @@ export class ReadingLibraryView extends ItemView {
     }
     const list = this.resultsEl.createDiv({ cls: "bookshelf-list" });
     list.toggleClass("bookshelf-grid", this.viewMode === "grid");
+    const visible = new WeakMap<Element, {file:TFile; element:HTMLElement}>();
+    if (this.viewMode === "list" && typeof IntersectionObserver !== "undefined") {
+      this.thumbnails = new IntersectionObserver((entries, observer) => {
+        if (coverGeneration !== this.coverGeneration) return;
+        const batch: Array<{file:TFile; element:HTMLElement}> = [];
+        for (const {target, isIntersecting} of entries) {
+          const slot = visible.get(target);
+          if (!isIntersecting || !slot || slot.element.offsetWidth < 38) continue;
+          observer.unobserve(target);
+          batch.push(slot);
+        }
+        if (batch.length) void this.loadCovers(batch, coverGeneration).catch(() => undefined);
+      });
+    }
     let offset = 0;
     const more = this.resultsEl.createEl("button", { cls: "bookshelf-more", text: "加载更多" });
     const append = () => {
@@ -268,7 +293,7 @@ export class ReadingLibraryView extends ItemView {
       for (const item of selected.slice(offset, offset + 40)) {
         const file = files.get(item.path);
         if (!file) continue;
-        const row = list.createDiv({ cls: "bookshelf-item", attr: { role: "button", tabindex: "0" } });
+        const row = list.createDiv({ cls: "bookshelf-item" });
         if (this.viewMode === "grid") {
           const cover = row.createDiv({ cls: "bookshelf-cover" });
           const initial = cover.createSpan({ cls: "bookshelf-cover-initial" });
@@ -279,9 +304,14 @@ export class ReadingLibraryView extends ItemView {
         } else {
           const icon = row.createSpan({ cls: "bookshelf-file-icon" });
           setIcon(icon, item.kind === "pdf" ? "file-text" : "book-open");
+          if (item.kind === "ebook" && this.thumbnails) {
+            visible.set(icon, {file, element:icon});
+            this.thumbnails.observe(icon);
+          }
         }
         const body = row.createDiv({ cls: "bookshelf-body", attr: { title: item.path } });
-        body.createDiv({ cls: "bookshelf-title", text: item.basename });
+        const title = body.createDiv({ cls: "bookshelf-title", text: item.basename,
+          attr: {role:"button", tabindex:"0", "aria-label":item.path} });
         body.createDiv({ cls: "bookshelf-path", text: `${item.extension.toUpperCase()} · ${item.parentPath || "/"}` });
         const meta = body.createDiv({ cls: "bookshelf-meta" });
         if (item.status === "untracked") {
@@ -297,14 +327,25 @@ export class ReadingLibraryView extends ItemView {
           meta.createDiv({ cls: "bookshelf-reading-time", text: `已读 ${formatReadingTime(item.readingTimeSeconds)}` });
         }
         const open = () => item.kind === "pdf" ? this.openPdf(file) : this.openBook(file);
+        const info = row.createEl("button", {cls:"bookshelf-info", attr: {title:"文件详情", "aria-label":"文件详情", "aria-expanded":"false"}});
+        setIcon(info, "info");
+        info.onclick = event => {
+          event.stopPropagation();
+          const expanded = row.classList.toggle("is-expanded");
+          info.setAttribute("aria-expanded", String(expanded));
+          const path = body.querySelector<HTMLElement>(".bookshelf-path");
+          if (path) path.textContent = expanded ? item.path : item.extension.toUpperCase() + " · " + (item.parentPath || "/");
+          const date = meta.querySelector<HTMLElement>(".bookshelf-last-read");
+          if (date && item.lastRead) date.textContent = expanded ? item.lastRead : item.lastRead.slice(0, 10);
+        };
         row.addEventListener("click", open);
-        row.addEventListener("keydown", (event) => {
+        title.addEventListener("keydown", (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
           open();
         });
       }
-      if (coverSlots.length > 0) void this.loadCovers(coverSlots, coverGeneration);
+      if (coverSlots.length > 0) void this.loadCovers(coverSlots, coverGeneration).catch(() => undefined);
       offset += 40;
       if (offset >= selected.length) {
         more.remove();

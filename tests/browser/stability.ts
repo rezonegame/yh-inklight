@@ -513,7 +513,8 @@ async function readerTests() {
 async function libraryTests(capture?: (name: string) => Promise<void>) {
   const root = document.createElement("div");
   document.body.replaceChildren(root);
-  const view: any = new ReadingLibraryView({} as any, {} as any, () => {}, () => {}, () => ({} as any), () => true,
+  let opens = 0;
+  const view: any = new ReadingLibraryView({} as any, {} as any, () => { opens++; }, () => { opens++; }, () => ({} as any), () => true,
     { getMany: async () => new Map() } as any, "fixture");
   view.contentEl = root;
   view.buildShell();
@@ -524,7 +525,10 @@ async function libraryTests(capture?: (name: string) => Promise<void>) {
     return { file: { path, stat: { mtime: 1 } }, item: { path, extension: "pdf", kind: "pdf", parentPath: path,
       basename: (i % 2 ? "A".repeat(130) : "世界名著合集".repeat(10)) + i, progress: 1, lastRead: "2026-12-17" } };
   });
-  for (const width of [280, 320, 360, 390, 400, 430]) {
+  Object.assign(view.entries[1].item,{kind:"ebook",extension:"epub",progress:0.42,readingTimeSeconds:10000000});
+  Object.assign(view.entries[2].item,{status:"untracked"});
+  view.entries[3].item.progress = 0;
+  for (const width of [280, 320, 343, 344, 360, 390, 400, 430]) {
     root.style.width = width + "px";
     root.style.boxSizing = "border-box";
     for (const mode of ["list", "grid"]) {
@@ -535,7 +539,11 @@ async function libraryTests(capture?: (name: string) => Promise<void>) {
       const rows = [...root.querySelectorAll<HTMLElement>(".bookshelf-item")];
       assert(rows.length === 40 && root.querySelector(".bookshelf-count")?.textContent === "301 / 301", "wrong initial batch");
       assert(rows.every(row => row.scrollWidth <= row.clientWidth + 1 && row.scrollHeight <= row.clientHeight + 1), "clipped row " + width);
-      if (mode === "grid") assert((rows[0].offsetTop === rows[1].offsetTop) === (width >= 360), "column count " + width);
+      const detail = rows[0].querySelector<HTMLButtonElement>(".bookshelf-info")!;
+      detail.click();
+      assert(!opens && rows[0].innerText.includes(view.entries[0].item.path) && rows[0].innerText.includes("2026-12-17"), "wrong detail");
+      detail.click();
+      if (mode === "grid") assert((rows[0].offsetTop === rows[1].offsetTop) === (width >= 344), "column count " + width);
     }
   }
   const more = root.querySelector<HTMLButtonElement>(".bookshelf-more")!;

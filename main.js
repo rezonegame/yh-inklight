@@ -16922,6 +16922,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     if (this.updateTimer !== null) window.clearTimeout(this.updateTimer);
     this.updateTimer = null;
     this.observer?.disconnect();
+    this.thumbnails?.disconnect();
     window.clearTimeout(this.searchTimer);
     this.coverGeneration++;
     this.releaseObjectUrls();
@@ -16991,7 +16992,8 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     const container = this.contentEl;
     container.empty();
     container.addClass("yh-epub-bookshelf-view");
-    const heading = container.createEl("h4", { cls: "bookshelf-heading", text: "\u9605\u8BFB\u8D44\u6599\u5E93" });
+    const top = container.createDiv({ cls: "bookshelf-top" });
+    const heading = top.createEl("h4", { cls: "bookshelf-heading", text: "\u9605\u8BFB\u8D44\u6599\u5E93" });
     this.countEl = heading.createSpan({ cls: "bookshelf-count" });
     const controls = container.createDiv({ cls: "bookshelf-controls" });
     const search2 = controls.createEl("input", {
@@ -17015,8 +17017,10 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
       this.query.status = value;
       this.renderResults();
     });
+    const advanced = controls.createDiv({ cls: "bookshelf-advanced" });
+    advanced.hidden = true;
     this.formatSelect = this.createSelect(
-      filters,
+      advanced,
       "\u683C\u5F0F",
       [["all", "\u5168\u90E8\u683C\u5F0F"]],
       (value) => {
@@ -17025,7 +17029,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
       }
     );
     this.parentSelect = this.createSelect(
-      filters,
+      advanced,
       "\u7236\u76EE\u5F55",
       [["", "\u5168\u90E8\u76EE\u5F55"]],
       (value) => {
@@ -17033,9 +17037,8 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
         this.renderResults();
       }
     );
-    const viewBar = container.createDiv({ cls: "bookshelf-view-bar" });
     this.createSelect(
-      viewBar,
+      filters,
       "\u6392\u5E8F",
       [["recent", "\u6700\u8FD1\u9605\u8BFB"], ["title", "\u6807\u9898"], ["progress", "\u8FDB\u5EA6"]],
       (value) => {
@@ -17043,7 +17046,13 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
         this.renderResults();
       }
     );
-    const viewSwitch = viewBar.createDiv({ cls: "bookshelf-view-switch", attr: { role: "group", "aria-label": "\u8D44\u6599\u5E93\u89C6\u56FE" } });
+    const toggle = filters.createEl("button", { cls: "bookshelf-refine", attr: { "aria-label": "\u683C\u5F0F\u4E0E\u76EE\u5F55", title: "\u683C\u5F0F\u4E0E\u76EE\u5F55", "aria-expanded": "false" } });
+    (0, import_obsidian21.setIcon)(toggle, "list-filter");
+    toggle.onclick = () => {
+      advanced.hidden = !advanced.hidden;
+      toggle.setAttribute("aria-expanded", String(!advanced.hidden));
+    };
+    const viewSwitch = top.createDiv({ cls: "bookshelf-view-switch", attr: { role: "group", "aria-label": "\u8D44\u6599\u5E93\u89C6\u56FE" } });
     this.listButton = this.createViewButton(viewSwitch, "list", "\u5217\u8868\u89C6\u56FE", "list");
     this.gridButton = this.createViewButton(viewSwitch, "grid", "\u5C01\u9762\u7F51\u683C", "layout-grid");
     this.updateViewButtons();
@@ -17099,6 +17108,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
   renderResults() {
     window.clearTimeout(this.searchTimer);
     this.observer?.disconnect();
+    this.thumbnails?.disconnect();
     const coverGeneration = ++this.coverGeneration;
     this.releaseObjectUrls();
     const selected = queryReadingLibrary(this.entries.map(({ item }) => item), this.query);
@@ -17114,6 +17124,20 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
     }
     const list = this.resultsEl.createDiv({ cls: "bookshelf-list" });
     list.toggleClass("bookshelf-grid", this.viewMode === "grid");
+    const visible = /* @__PURE__ */ new WeakMap();
+    if (this.viewMode === "list" && typeof IntersectionObserver !== "undefined") {
+      this.thumbnails = new IntersectionObserver((entries, observer) => {
+        if (coverGeneration !== this.coverGeneration) return;
+        const batch = [];
+        for (const { target, isIntersecting } of entries) {
+          const slot = visible.get(target);
+          if (!isIntersecting || !slot || slot.element.offsetWidth < 38) continue;
+          observer.unobserve(target);
+          batch.push(slot);
+        }
+        if (batch.length) void this.loadCovers(batch, coverGeneration).catch(() => void 0);
+      });
+    }
     let offset2 = 0;
     const more = this.resultsEl.createEl("button", { cls: "bookshelf-more", text: "\u52A0\u8F7D\u66F4\u591A" });
     const append = () => {
@@ -17122,7 +17146,7 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
       for (const item of selected.slice(offset2, offset2 + 40)) {
         const file = files.get(item.path);
         if (!file) continue;
-        const row = list.createDiv({ cls: "bookshelf-item", attr: { role: "button", tabindex: "0" } });
+        const row = list.createDiv({ cls: "bookshelf-item" });
         if (this.viewMode === "grid") {
           const cover = row.createDiv({ cls: "bookshelf-cover" });
           const initial = cover.createSpan({ cls: "bookshelf-cover-initial" });
@@ -17133,9 +17157,17 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
         } else {
           const icon = row.createSpan({ cls: "bookshelf-file-icon" });
           (0, import_obsidian21.setIcon)(icon, item.kind === "pdf" ? "file-text" : "book-open");
+          if (item.kind === "ebook" && this.thumbnails) {
+            visible.set(icon, { file, element: icon });
+            this.thumbnails.observe(icon);
+          }
         }
         const body = row.createDiv({ cls: "bookshelf-body", attr: { title: item.path } });
-        body.createDiv({ cls: "bookshelf-title", text: item.basename });
+        const title = body.createDiv({
+          cls: "bookshelf-title",
+          text: item.basename,
+          attr: { role: "button", tabindex: "0", "aria-label": item.path }
+        });
         body.createDiv({ cls: "bookshelf-path", text: `${item.extension.toUpperCase()} \xB7 ${item.parentPath || "/"}` });
         const meta = body.createDiv({ cls: "bookshelf-meta" });
         if (item.status === "untracked") {
@@ -17151,14 +17183,25 @@ var ReadingLibraryView = class extends import_obsidian21.ItemView {
           meta.createDiv({ cls: "bookshelf-reading-time", text: `\u5DF2\u8BFB ${formatReadingTime(item.readingTimeSeconds)}` });
         }
         const open = () => item.kind === "pdf" ? this.openPdf(file) : this.openBook(file);
+        const info = row.createEl("button", { cls: "bookshelf-info", attr: { title: "\u6587\u4EF6\u8BE6\u60C5", "aria-label": "\u6587\u4EF6\u8BE6\u60C5", "aria-expanded": "false" } });
+        (0, import_obsidian21.setIcon)(info, "info");
+        info.onclick = (event) => {
+          event.stopPropagation();
+          const expanded = row.classList.toggle("is-expanded");
+          info.setAttribute("aria-expanded", String(expanded));
+          const path = body.querySelector(".bookshelf-path");
+          if (path) path.textContent = expanded ? item.path : item.extension.toUpperCase() + " \xB7 " + (item.parentPath || "/");
+          const date = meta.querySelector(".bookshelf-last-read");
+          if (date && item.lastRead) date.textContent = expanded ? item.lastRead : item.lastRead.slice(0, 10);
+        };
         row.addEventListener("click", open);
-        row.addEventListener("keydown", (event) => {
+        title.addEventListener("keydown", (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
           open();
         });
       }
-      if (coverSlots.length > 0) void this.loadCovers(coverSlots, coverGeneration);
+      if (coverSlots.length > 0) void this.loadCovers(coverSlots, coverGeneration).catch(() => void 0);
       offset2 += 40;
       if (offset2 >= selected.length) {
         more.remove();
