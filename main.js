@@ -5034,7 +5034,7 @@ var init_adoptedStyleSheets = __esm({
       function isElementConnected(element) {
         return "isConnected" in element ? element.isConnected : document.contains(element);
       }
-      function unique(arr) {
+      function unique2(arr) {
         return arr.filter(function(value, index) {
           return arr.indexOf(value) === index;
         });
@@ -5074,19 +5074,19 @@ var init_adoptedStyleSheets = __esm({
       var $locations = /* @__PURE__ */ new WeakMap();
       var $adoptersByLocation = /* @__PURE__ */ new WeakMap();
       var $appliedMethods = /* @__PURE__ */ new WeakMap();
-      function addAdopterLocation(sheet, location) {
+      function addAdopterLocation(sheet, location2) {
         var adopter = document.createElement("style");
-        $adoptersByLocation.get(sheet).set(location, adopter);
-        $locations.get(sheet).push(location);
+        $adoptersByLocation.get(sheet).set(location2, adopter);
+        $locations.get(sheet).push(location2);
         return adopter;
       }
-      function getAdopterByLocation(sheet, location) {
-        return $adoptersByLocation.get(sheet).get(location);
+      function getAdopterByLocation(sheet, location2) {
+        return $adoptersByLocation.get(sheet).get(location2);
       }
-      function removeAdopterLocation(sheet, location) {
-        $adoptersByLocation.get(sheet).delete(location);
+      function removeAdopterLocation(sheet, location2) {
+        $adoptersByLocation.get(sheet).delete(location2);
         $locations.set(sheet, $locations.get(sheet).filter(function(_location) {
-          return _location !== location;
+          return _location !== location2;
         }));
       }
       function restyleAdopter(sheet, adopter) {
@@ -5126,9 +5126,9 @@ var init_adoptedStyleSheets = __esm({
           var self_1 = this;
           $basicStyleElement.get(self_1).textContent = rejectImports(contents);
           $appliedMethods.set(self_1, []);
-          $locations.get(self_1).forEach(function(location) {
-            if (location.isConnected()) {
-              restyleAdopter(self_1, getAdopterByLocation(self_1, location));
+          $locations.get(self_1).forEach(function(location2) {
+            if (location2.isConnected()) {
+              restyleAdopter(self_1, getAdopterByLocation(self_1, location2));
             }
           });
         }
@@ -5155,9 +5155,9 @@ var init_adoptedStyleSheets = __esm({
           checkInvocationCorrectness(self);
           var args = arguments;
           $appliedMethods.get(self).push({ method, args });
-          $locations.get(self).forEach(function(location) {
-            if (location.isConnected()) {
-              var sheet = getAdopterByLocation(self, location).sheet;
+          $locations.get(self).forEach(function(location2) {
+            if (location2.isConnected()) {
+              var sheet = getAdopterByLocation(self, location2).sheet;
               sheet[method].apply(sheet, args);
             }
           });
@@ -5175,12 +5175,12 @@ var init_adoptedStyleSheets = __esm({
       };
       var locations = /* @__PURE__ */ new WeakMap();
       function getAssociatedLocation(element) {
-        var location = locations.get(element);
-        if (!location) {
-          location = new Location(element);
-          locations.set(element, location);
+        var location2 = locations.get(element);
+        if (!location2) {
+          location2 = new Location(element);
+          locations.set(element, location2);
         }
-        return location;
+        return location2;
       }
       function attachAdoptedStyleSheetProperty(constructor) {
         defineProperty(constructor.prototype, "adoptedStyleSheets", {
@@ -5304,7 +5304,7 @@ var init_adoptedStyleSheets = __esm({
           }
           self.sheets = sheets;
           var oldUniqueSheets = $uniqueSheets.get(self);
-          var uniqueSheets = unique(sheets);
+          var uniqueSheets = unique2(sheets);
           var removedSheets = diff(oldUniqueSheets, uniqueSheets);
           removedSheets.forEach(function(sheet) {
             removeNode(getAdopterByLocation(sheet, self));
@@ -8987,6 +8987,65 @@ function isSelectionInsideAnnotatableContent(range) {
   );
 }
 
+// src/storage/annotationRelations.ts
+function conflictingIds(doc) {
+  const seen = /* @__PURE__ */ new Set(), conflicts = /* @__PURE__ */ new Set();
+  for (const list of [doc.highlights, doc.comments, doc.pdfHighlights, doc.pdfComments, doc.epubHighlights, doc.epubComments]) {
+    for (const { id } of list ?? []) {
+      if (seen.has(id)) conflicts.add(id);
+      seen.add(id);
+    }
+  }
+  return conflicts;
+}
+function location({ anchor: a3, orphaned }) {
+  if (orphaned || !a3.selectedText.trim()) return null;
+  if ("startOffset" in a3) return !a3.pending && a3.startOffset >= 0 && a3.endOffset > a3.startOffset ? JSON.stringify([a3.startOffset, a3.endOffset]) : null;
+  if ("cfiRange" in a3) return /^epubcfi\(\/\d+[^)]*\)$/.test(a3.cfiRange) ? a3.cfiRange : null;
+  if (!(a3.pageNumber > 0)) return null;
+  if (a3.textRange) {
+    const { beginIndex, beginOffset, endIndex, endOffset } = a3.textRange;
+    return endIndex > beginIndex || endIndex === beginIndex && endOffset > beginOffset ? JSON.stringify([a3.pageNumber, beginIndex, beginOffset, endIndex, endOffset]) : null;
+  }
+  return a3.rects?.length && a3.rects.every((r3) => r3.width > 0 && r3.height > 0) ? JSON.stringify([a3.pageNumber, a3.rects.map((r3) => [r3.pageNumber, r3.left, r3.top, r3.width, r3.height])]) : null;
+}
+function unique(items) {
+  const map = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    const key = location(item);
+    if (key) map.set(key, map.has(key) ? null : item);
+  }
+  return map;
+}
+function associate(highlights, comments, conflicts) {
+  const primary = /* @__PURE__ */ new Map();
+  const attached = /* @__PURE__ */ new Set();
+  const parents = new Map(highlights.map((h3) => [h3.id, h3]));
+  const legacy = [];
+  for (const c2 of comments) {
+    const id = c2.highlightId;
+    if (!id) {
+      legacy.push(c2);
+      continue;
+    }
+    if (!parents.has(id) || conflicts.has(id) || conflicts.has(c2.id)) continue;
+    attached.add(c2);
+    const first = primary.get(id);
+    if (!first || c2.createdAt < first.createdAt || c2.createdAt === first.createdAt && c2.id < first.id) primary.set(id, c2);
+  }
+  if (legacy.length && highlights.length) {
+    const positions = unique(highlights);
+    for (const [key, c2] of unique(legacy)) {
+      const h3 = positions.get(key);
+      if (!h3 || !c2 || primary.has(h3.id) || conflicts.has(h3.id) || conflicts.has(c2.id) || h3.anchor.selectedText !== c2.anchor.selectedText) continue;
+      primary.set(h3.id, c2);
+      attached.add(c2);
+    }
+  }
+  const used = new Set(primary.values());
+  return { primary, attached, remaining: comments.filter((c2) => !used.has(c2)) };
+}
+
 // src/pdf/pdfAnnotationLayer.ts
 var import_obsidian7 = require("obsidian");
 
@@ -9071,13 +9130,13 @@ var PdfViewerAdapter = class {
       return null;
     }
     const pdfViewer = context.pdfViewer;
-    const location = pdfViewer?._location;
-    const page2 = this.validPage(location?.pageNumber) ?? this.validPage(pdfViewer?.currentPageNumber) ?? this.validPage(this.getGlobalPdfViewerAppPage()) ?? this.validPage(this.readActivePageInput()) ?? this.validPage(this.computePageFromViewport(context)) ?? 0;
+    const location2 = pdfViewer?._location;
+    const page2 = this.validPage(location2?.pageNumber) ?? this.validPage(pdfViewer?.currentPageNumber) ?? this.validPage(this.getGlobalPdfViewerAppPage()) ?? this.validPage(this.readActivePageInput()) ?? this.validPage(this.computePageFromViewport(context)) ?? 0;
     const totalPages = this.validPage(pdfViewer?.pagesCount) ?? this.pages(context).length;
     return {
       page: page2,
-      left: location?.left,
-      top: location?.top,
+      left: location2?.left,
+      top: location2?.top,
       zoom: typeof pdfViewer?.currentScale === "number" ? pdfViewer.currentScale : void 0,
       totalPages
     };
@@ -9751,7 +9810,9 @@ var PdfAnnotationLayer = class {
     if (this.indexedDocument !== document2) {
       this.indexedDocument = document2;
       this.pageIndex.clear();
-      for (const item of [...document2.pdfHighlights, ...document2.pdfComments]) {
+      const active = document2.pdfHighlights.filter((h3) => !h3.orphaned);
+      const { attached } = associate(active, document2.pdfComments, conflictingIds(document2));
+      for (const item of [...active, ...document2.pdfComments.filter((c2) => !attached.has(c2))]) {
         if (item.orphaned) continue;
         for (const rect of item.anchor.rects) {
           const bucket = this.pageIndex.get(rect.pageNumber) ?? [];
@@ -9935,6 +9996,14 @@ var AnnotationLinkService = class {
       new import_obsidian8.Notice("\u58A8\u5149\u6279\u6CE8\u94FE\u63A5\u65E0\u6548");
       return false;
     }
+    try {
+      return await this.resolveLink(params);
+    } catch {
+      new import_obsidian8.Notice("\u65E0\u6CD5\u552F\u4E00\u8BFB\u53D6\u6279\u6CE8\uFF0C\u5DF2\u505C\u6B62\u8DF3\u8F6C");
+      return false;
+    }
+  }
+  async resolveLink(params) {
     let target = await this.store.findAnnotationTarget(params.file, params.id);
     if (!target) {
       const candidates = await this.store.findAnnotationTargets(params.id);
@@ -10018,34 +10087,16 @@ function createEntry(mode, highlight, comment, tags) {
     updatedAt: comment?.updatedAt
   };
 }
-function matchPdf(highlight, comment) {
-  return comment.highlightId === highlight.id || !comment.highlightId && highlight.anchor.pageNumber === comment.anchor.pageNumber && Boolean(highlight.anchor.selectedText.trim()) && highlight.anchor.selectedText.trim() === comment.anchor.selectedText.trim();
-}
-function matchEpub(highlight, comment) {
-  return highlight.anchor.cfiRange === comment.anchor.cfiRange && Boolean(highlight.anchor.cfiRange);
-}
 function collectEntries(document2, tags) {
   const result = [];
-  const pdfComments = [...document2.pdfComments].sort(compareAnnotations);
-  const epubComments = [...document2.epubComments].sort(compareAnnotations);
-  const usedPdf = /* @__PURE__ */ new Set();
-  const usedEpub = /* @__PURE__ */ new Set();
-  for (const highlight of document2.pdfHighlights) {
-    const comment = pdfComments.find((candidate) => !usedPdf.has(candidate.id) && matchPdf(highlight, candidate)) ?? null;
-    if (comment) usedPdf.add(comment.id);
-    result.push(createEntry("pdf", highlight, comment, tags));
-  }
-  for (const comment of pdfComments) {
-    if (!usedPdf.has(comment.id)) result.push(createEntry("pdf", null, comment, tags));
-  }
-  for (const highlight of document2.epubHighlights) {
-    const comment = epubComments.find((candidate) => !usedEpub.has(candidate.id) && matchEpub(highlight, candidate)) ?? null;
-    if (comment) usedEpub.add(comment.id);
-    result.push(createEntry("epub", highlight, comment, tags));
-  }
-  for (const comment of epubComments) {
-    if (!usedEpub.has(comment.id)) result.push(createEntry("epub", null, comment, tags));
-  }
+  const conflicts = conflictingIds(document2);
+  if (conflicts.size) throw new Error("\u6279\u6CE8 ID \u51B2\u7A81\uFF0C\u5DF2\u505C\u6B62\u66F4\u65B0\u9605\u8BFB\u7B14\u8BB0");
+  const pdf = associate(document2.pdfHighlights, document2.pdfComments, conflicts);
+  const epub = associate(document2.epubHighlights, document2.epubComments, conflicts);
+  for (const h3 of document2.pdfHighlights) result.push(createEntry("pdf", h3, pdf.primary.get(h3.id) ?? null, tags));
+  for (const c2 of pdf.remaining) result.push(createEntry("pdf", null, c2, tags));
+  for (const h3 of document2.epubHighlights) result.push(createEntry("epub", h3, epub.primary.get(h3.id) ?? null, tags));
+  for (const c2 of epub.remaining) result.push(createEntry("epub", null, c2, tags));
   return result;
 }
 function compareAnnotations(left, right) {
@@ -10055,9 +10106,9 @@ function compareEntries(left, right) {
   return compareAnnotations(left, right);
 }
 function blockLines(entry, sourcePath) {
-  const location = entry.mode === "pdf" ? `\u7B2C ${entry.page ?? "?"} \u9875` : entry.chapter?.trim() || "\u7535\u5B50\u4E66";
+  const location2 = entry.mode === "pdf" ? `\u7B2C ${entry.page ?? "?"} \u9875` : entry.chapter?.trim() || "\u7535\u5B50\u4E66";
   const lines = [
-    `> [!inklight-${entry.mode}|${entry.color}] ${location} ^${entry.mode}-${entry.id}`,
+    `> [!inklight-${entry.mode}|${entry.color}] ${location2} ^${entry.mode}-${entry.id}`,
     ...entry.text.split(/\r?\n/).map((line) => `> ${line}`)
   ];
   if (entry.tag) lines.push(`> \u6807\u7B7E\uFF1A${entry.tag}`);
@@ -11687,6 +11738,7 @@ var AnnotationStore = class {
     const tags = this.getAnnotationTags();
     const entries = [];
     for (const document2 of documents) {
+      if (conflictingIds(document2).size) throw new Error("\u6279\u6CE8 ID \u51B2\u7A81\uFF0C\u5DF2\u505C\u6B62\u5BFC\u51FA");
       for (const entry of collectExportEntries({ filePath: document2.filePath, document: document2 }, tags)) {
         if (ids.delete(JSON.stringify([entry.sourcePath, entry.mode, entry.kind, entry.id]))) entries.push(entry);
       }
@@ -12048,6 +12100,7 @@ ${body}`;
     return next;
   }
   findTargetInDocument(filePath, document2, annotationId) {
+    if (conflictingIds(document2).has(annotationId)) throw new Error("\u6279\u6CE8 ID \u51B2\u7A81");
     const markdown = document2.highlights.find((item) => item.id === annotationId) ?? document2.comments.find((item) => item.id === annotationId);
     if (markdown) {
       return { filePath, id: annotationId, mode: "md", anchor: markdown.anchor };
@@ -12618,13 +12671,13 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     };
   }
   buildCards(document2) {
-    const usedNotes = /* @__PURE__ */ new Set();
+    const conflicts = conflictingIds(document2);
+    const md = associate(document2.highlights, document2.comments, conflicts);
+    const pdf = associate(document2.pdfHighlights, document2.pdfComments, conflicts);
+    const epub = associate(document2.epubHighlights, document2.epubComments, conflicts);
     const cards = [];
     for (const highlight of document2.highlights) {
-      const note = this.findAttachedMarkdownNote(highlight, document2.comments, usedNotes);
-      if (note) {
-        usedNotes.add(note.id);
-      }
+      const note = md.primary.get(highlight.id) ?? null;
       cards.push({
         id: highlight.id,
         kind: "highlight",
@@ -12643,10 +12696,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       });
     }
     for (const highlight of document2.pdfHighlights) {
-      const note = this.findAttachedPdfNote(highlight, document2.pdfComments, usedNotes);
-      if (note) {
-        usedNotes.add(note.id);
-      }
+      const note = pdf.primary.get(highlight.id) ?? null;
       cards.push({
         id: highlight.id,
         kind: "highlight",
@@ -12665,10 +12715,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
       });
     }
     for (const highlight of document2.epubHighlights) {
-      const note = this.findAttachedEpubNote(highlight, document2.epubComments, usedNotes);
-      if (note) {
-        usedNotes.add(note.id);
-      }
+      const note = epub.primary.get(highlight.id) ?? null;
       cards.push({
         id: highlight.id,
         kind: "highlight",
@@ -12688,7 +12735,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         note
       });
     }
-    for (const note of document2.comments.filter((item) => !usedNotes.has(item.id))) {
+    for (const note of md.remaining) {
       cards.push({
         id: note.id,
         kind: "note",
@@ -12706,7 +12753,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         note
       });
     }
-    for (const note of document2.pdfComments.filter((item) => !usedNotes.has(item.id))) {
+    for (const note of pdf.remaining) {
       cards.push({
         id: note.id,
         kind: "note",
@@ -12724,7 +12771,7 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
         note
       });
     }
-    for (const note of document2.epubComments.filter((item) => !usedNotes.has(item.id))) {
+    for (const note of epub.remaining) {
       cards.push({
         id: note.id,
         kind: "note",
@@ -12746,19 +12793,6 @@ var AnnotationSidebarView = class extends import_obsidian14.ItemView {
     }
     for (const card of cards) this.cardSources.set(card, document2);
     return cards;
-  }
-  findAttachedMarkdownNote(highlight, comments, usedNotes) {
-    return comments.find((note) => !usedNotes.has(note.id) && note.highlightId === highlight.id) ?? comments.find((note) => {
-      return !usedNotes.has(note.id) && !note.highlightId && note.anchor.startOffset === highlight.anchor.startOffset && note.anchor.selectedText === highlight.anchor.selectedText;
-    }) ?? null;
-  }
-  findAttachedPdfNote(highlight, comments, usedNotes) {
-    return comments.find((note) => !usedNotes.has(note.id) && note.highlightId === highlight.id) ?? comments.find((note) => {
-      return !usedNotes.has(note.id) && !note.highlightId && note.anchor.pageNumber === highlight.anchor.pageNumber && note.anchor.selectedText === highlight.anchor.selectedText;
-    }) ?? null;
-  }
-  findAttachedEpubNote(highlight, comments, usedNotes) {
-    return comments.find((note) => !usedNotes.has(note.id) && note.anchor.cfiRange === highlight.anchor.cfiRange) ?? null;
   }
   renderHeader(container, file) {
     const header = container.createDiv({ cls: "yh-ov-head" });

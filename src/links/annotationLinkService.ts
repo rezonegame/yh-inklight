@@ -28,6 +28,15 @@ export class AnnotationLinkService {
       return false;
     }
 
+    try {
+      return await this.resolveLink(params);
+    } catch {
+      new Notice("无法唯一读取批注，已停止跳转");
+      return false;
+    }
+  }
+
+  private async resolveLink(params: AnnotationLinkParams): Promise<boolean> {
     let target = await this.store.findAnnotationTarget(params.file, params.id);
     if (!target) {
       const candidates = await this.store.findAnnotationTargets(params.id);

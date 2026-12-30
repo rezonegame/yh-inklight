@@ -5,6 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
+import { associate, conflictingIds } from "../storage/annotationRelations";
 import { createAnnotationUri } from "../links/annotationLink";
 import { resolveAnnotationTag } from "../tags/tagDomain";
 import type { AnnotationTagDefinition } from "../tags/tagDomain";
@@ -55,42 +56,16 @@ function createEntry(
   };
 }
 
-function matchPdf(highlight: PdfHighlightAnnotation, comment: PdfCommentAnnotation): boolean {
-  return comment.highlightId === highlight.id || (
-    !comment.highlightId
-    && highlight.anchor.pageNumber === comment.anchor.pageNumber
-    && Boolean(highlight.anchor.selectedText.trim())
-    && highlight.anchor.selectedText.trim() === comment.anchor.selectedText.trim()
-  );
-}
-
-function matchEpub(highlight: EpubHighlightAnnotation, comment: EpubCommentAnnotation): boolean {
-  return highlight.anchor.cfiRange === comment.anchor.cfiRange && Boolean(highlight.anchor.cfiRange);
-}
-
 function collectEntries(document: FileAnnotationDocument, tags: AnnotationTagDefinition[]): ProjectionEntry[] {
   const result: ProjectionEntry[] = [];
-  const pdfComments = [...document.pdfComments].sort(compareAnnotations);
-  const epubComments = [...document.epubComments].sort(compareAnnotations);
-  const usedPdf = new Set<string>();
-  const usedEpub = new Set<string>();
-
-  for (const highlight of document.pdfHighlights) {
-    const comment = pdfComments.find((candidate) => !usedPdf.has(candidate.id) && matchPdf(highlight, candidate)) ?? null;
-    if (comment) usedPdf.add(comment.id);
-    result.push(createEntry("pdf", highlight, comment, tags));
-  }
-  for (const comment of pdfComments) {
-    if (!usedPdf.has(comment.id)) result.push(createEntry("pdf", null, comment, tags));
-  }
-  for (const highlight of document.epubHighlights) {
-    const comment = epubComments.find((candidate) => !usedEpub.has(candidate.id) && matchEpub(highlight, candidate)) ?? null;
-    if (comment) usedEpub.add(comment.id);
-    result.push(createEntry("epub", highlight, comment, tags));
-  }
-  for (const comment of epubComments) {
-    if (!usedEpub.has(comment.id)) result.push(createEntry("epub", null, comment, tags));
-  }
+  const conflicts = conflictingIds(document);
+  if (conflicts.size) throw new Error("批注 ID 冲突，已停止更新阅读笔记");
+  const pdf = associate(document.pdfHighlights, document.pdfComments, conflicts);
+  const epub = associate(document.epubHighlights, document.epubComments, conflicts);
+  for (const h of document.pdfHighlights) result.push(createEntry("pdf", h, pdf.primary.get(h.id) ?? null, tags));
+  for (const c of pdf.remaining) result.push(createEntry("pdf", null, c, tags));
+  for (const h of document.epubHighlights) result.push(createEntry("epub", h, epub.primary.get(h.id) ?? null, tags));
+  for (const c of epub.remaining) result.push(createEntry("epub", null, c, tags));
   return result;
 }
 

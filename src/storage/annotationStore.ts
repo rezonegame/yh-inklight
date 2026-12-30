@@ -5,6 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
+import { conflictingIds } from "./annotationRelations";
 import { App, normalizePath, Notice, TFile, TFolder } from "obsidian";
 
 import { assertReadingNoteIdentity } from "../readingNotes/readingNoteIdentity";
@@ -922,6 +923,7 @@ export class AnnotationStore {
     const tags = this.getAnnotationTags();
     const entries: ExportEntry[] = [];
     for (const document of documents) {
+      if (conflictingIds(document).size) throw new Error("批注 ID 冲突，已停止导出");
       for (const entry of collectExportEntries({ filePath: document.filePath, document }, tags)) {
         if (ids.delete(JSON.stringify([entry.sourcePath, entry.mode, entry.kind, entry.id]))) entries.push(entry);
       }
@@ -1333,6 +1335,7 @@ export class AnnotationStore {
     document: FileAnnotationDocument,
     annotationId: string,
   ): StoredAnnotationTarget | null {
+    if (conflictingIds(document).has(annotationId)) throw new Error("批注 ID 冲突");
     const markdown = document.highlights.find((item) => item.id === annotationId) ?? document.comments.find((item) => item.id === annotationId);
     if (markdown) {
       return { filePath, id: annotationId, mode: "md", anchor: markdown.anchor };

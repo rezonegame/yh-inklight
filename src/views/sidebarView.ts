@@ -5,6 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
+import { associate, conflictingIds } from "../storage/annotationRelations";
 import { Component, ItemView, MarkdownRenderer, MarkdownView, Menu, Notice, Platform, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 
 import type OverlayAnnotationsPlugin from "../../main";
@@ -308,14 +309,14 @@ export class AnnotationSidebarView extends ItemView {
   }
 
   private buildCards(document: FileAnnotationDocument): SidebarCard[] {
-    const usedNotes = new Set<string>();
+    const conflicts = conflictingIds(document);
+    const md = associate(document.highlights, document.comments, conflicts);
+    const pdf = associate(document.pdfHighlights, document.pdfComments, conflicts);
+    const epub = associate(document.epubHighlights, document.epubComments, conflicts);
     const cards: SidebarCard[] = [];
 
     for (const highlight of document.highlights) {
-      const note = this.findAttachedMarkdownNote(highlight, document.comments, usedNotes);
-      if (note) {
-        usedNotes.add(note.id);
-      }
+      const note = md.primary.get(highlight.id) ?? null;
       cards.push({
         id: highlight.id,
         kind: "highlight",
@@ -335,10 +336,7 @@ export class AnnotationSidebarView extends ItemView {
     }
 
     for (const highlight of document.pdfHighlights) {
-      const note = this.findAttachedPdfNote(highlight, document.pdfComments, usedNotes);
-      if (note) {
-        usedNotes.add(note.id);
-      }
+      const note = pdf.primary.get(highlight.id) ?? null;
       cards.push({
         id: highlight.id,
         kind: "highlight",
@@ -358,10 +356,7 @@ export class AnnotationSidebarView extends ItemView {
     }
 
     for (const highlight of document.epubHighlights) {
-      const note = this.findAttachedEpubNote(highlight, document.epubComments, usedNotes);
-      if (note) {
-        usedNotes.add(note.id);
-      }
+      const note = epub.primary.get(highlight.id) ?? null;
       cards.push({
         id: highlight.id,
         kind: "highlight",
@@ -382,7 +377,7 @@ export class AnnotationSidebarView extends ItemView {
       });
     }
 
-    for (const note of document.comments.filter((item) => !usedNotes.has(item.id))) {
+    for (const note of md.remaining) {
       cards.push({
         id: note.id,
         kind: "note",
@@ -401,7 +396,7 @@ export class AnnotationSidebarView extends ItemView {
       });
     }
 
-    for (const note of document.pdfComments.filter((item) => !usedNotes.has(item.id))) {
+    for (const note of pdf.remaining) {
       cards.push({
         id: note.id,
         kind: "note",
@@ -420,7 +415,7 @@ export class AnnotationSidebarView extends ItemView {
       });
     }
 
-    for (const note of document.epubComments.filter((item) => !usedNotes.has(item.id))) {
+    for (const note of epub.remaining) {
       cards.push({
         id: note.id,
         kind: "note",
@@ -443,55 +438,6 @@ export class AnnotationSidebarView extends ItemView {
 
     for (const card of cards) this.cardSources.set(card, document);
     return cards;
-  }
-
-  private findAttachedMarkdownNote(
-    highlight: HighlightAnnotation,
-    comments: CommentAnnotation[],
-    usedNotes: Set<string>,
-  ): CommentAnnotation | null {
-    return (
-      comments.find((note) => !usedNotes.has(note.id) && note.highlightId === highlight.id) ??
-      comments.find((note) => {
-        return (
-          !usedNotes.has(note.id) &&
-          !note.highlightId &&
-          note.anchor.startOffset === highlight.anchor.startOffset &&
-          note.anchor.selectedText === highlight.anchor.selectedText
-        );
-      }) ??
-      null
-    );
-  }
-
-  private findAttachedPdfNote(
-    highlight: PdfHighlightAnnotation,
-    comments: PdfCommentAnnotation[],
-    usedNotes: Set<string>,
-  ): PdfCommentAnnotation | null {
-    return (
-      comments.find((note) => !usedNotes.has(note.id) && note.highlightId === highlight.id) ??
-      comments.find((note) => {
-        return (
-          !usedNotes.has(note.id) &&
-          !note.highlightId &&
-          note.anchor.pageNumber === highlight.anchor.pageNumber &&
-          note.anchor.selectedText === highlight.anchor.selectedText
-        );
-      }) ??
-      null
-    );
-  }
-
-  private findAttachedEpubNote(
-    highlight: EpubHighlightAnnotation,
-    comments: EpubCommentAnnotation[],
-    usedNotes: Set<string>,
-  ): EpubCommentAnnotation | null {
-    return (
-      comments.find((note) => !usedNotes.has(note.id) && note.anchor.cfiRange === highlight.anchor.cfiRange) ??
-      null
-    );
   }
 
   private renderHeader(container: Element, file: TFile | null): void {

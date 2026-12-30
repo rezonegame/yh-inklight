@@ -5,6 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
+import { associate, conflictingIds } from "../storage/annotationRelations";
 import { App, Component, MarkdownRenderer, Notice, setIcon, TFile } from "obsidian";
 
 import {
@@ -436,7 +437,9 @@ export class PdfAnnotationLayer {
     if (this.indexedDocument !== document) {
       this.indexedDocument = document;
       this.pageIndex.clear();
-      for (const item of [...document.pdfHighlights, ...document.pdfComments]) {
+      const active = document.pdfHighlights.filter(h => !h.orphaned);
+      const { attached } = associate(active, document.pdfComments, conflictingIds(document));
+      for (const item of [...active, ...document.pdfComments.filter(c => !attached.has(c))]) {
         if (item.orphaned) continue;
         for (const rect of item.anchor.rects) {
           const bucket = this.pageIndex.get(rect.pageNumber) ?? [];
